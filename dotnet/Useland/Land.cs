@@ -43,16 +43,20 @@ public sealed class StillRunningException(string m, int c, string? f, string? d,
 /// <summary>exit 4: land could not check (an engine or infrastructure error); make the same call again.</summary>
 public sealed class CouldNotCheckException(string m, int c, string? f, string? d, JsonObject a) : LandException(m, c, f, d, a);
 
-/// <summary>`land add`'s switches. A null leaves that switch out.</summary>
+/// <summary>`land add`'s switches. land sizes a check and bounds its time itself; a .land/tests line's `;; cpu=N`
+/// sizes that line.</summary>
 public sealed record AddOptions
 {
     public bool DryRun { get; init; }
-    public IReadOnlyList<string> Test { get; init; } = [];
-    public bool? AllowTestEdits { get; init; }
-    public bool? AllowLowGuard { get; init; }
-    public int? Cpus { get; init; }
-    public int? TimeLimit { get; init; }
     public string? Plane { get; init; }
+}
+
+/// <summary>`land verify`'s optional checks.</summary>
+public sealed record VerifyOptions
+{
+    public string? Policy { get; init; }
+    public string? Protected { get; init; }
+    public string? Repo { get; init; }
 }
 
 /// <summary>Runs the land CLI. With no arguments it runs `land` on PATH in this process's working directory.</summary>
@@ -60,6 +64,8 @@ public sealed class Land(string bin = "land", string? cwd = null, IReadOnlyDicti
 {
     /// <summary>This repository's secrets. A value goes on stdin, never in an argument.</summary>
     public SecretsApi Secrets => new(this);
+    public ReposApi Repos => new(this);
+    public PlanesApi Planes => new(this);
 
     /// <summary>Run `land args --json` and return its JSON; a non-zero exit throws the typed exception.</summary>
     public async Task<JsonObject> RunAsync(IEnumerable<string> args, string stdin = "", CancellationToken ct = default)
@@ -93,13 +99,10 @@ public sealed class Land(string bin = "land", string? cwd = null, IReadOnlyDicti
         return p.ExitCode == 0 ? answer : throw LandException.For(p.ExitCode, answer);
     }
 
-    /// <summary>Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedException.</summary>
-    public Task<JsonObject> MergeAsync(IEnumerable<string> branches, string onto, bool resultTree = false, CancellationToken ct = default) =>
-        RunAsync(["merge", .. branches, "--onto", onto, .. resultTree ? new[] { "--result", "tree" } : []], "", ct);
-
-    /// <summary>Run .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict.</summary>
-    public Task<JsonObject> LocalAsync(IEnumerable<string>? names = null, CancellationToken ct = default) =>
-        RunAsync(["merge", "--local", .. names ?? []], "", ct);
+    /// <summary>Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedException.
+    /// fresh runs every test command, carrying none (a nightly run that catches flaky tests).</summary>
+    public Task<JsonObject> MergeAsync(IEnumerable<string> branches, string onto, bool resultTree = false, bool fresh = false, CancellationToken ct = default) =>
+        RunAsync(["merge", .. branches, "--onto", onto, .. resultTree ? new[] { "--result", "tree" } : [], .. fresh ? new[] { "--fresh" } : []], "", ct);
 
     /// <summary>Connect this repository (or preview with DryRun).</summary>
     public Task<JsonObject> AddAsync(AddOptions? options = null, CancellationToken ct = default)
@@ -107,19 +110,59 @@ public sealed class Land(string bin = "land", string? cwd = null, IReadOnlyDicti
         var o = options ?? new AddOptions();
         var a = new List<string> { "add" };
         if (o.DryRun) a.Add("--dry-run");
-        foreach (var t in o.Test) a.AddRange(["--test", t]);
-        if (o.AllowTestEdits is { } edits) a.Add(edits ? "--allow-test-edits" : "--no-allow-test-edits");
-        if (o.AllowLowGuard is { } guard) a.Add(guard ? "--allow-low-guard" : "--no-allow-low-guard");
-        if (o.Cpus is { } cpus) a.AddRange(["--cpus", cpus.ToString()]);
-        if (o.TimeLimit is { } limit) a.AddRange(["--time-limit", limit.ToString()]);
         if (o.Plane is { } plane) a.AddRange(["--plane", plane]);
         return RunAsync(a, "", ct);
     }
 
+    /// <summary>Who this machine is signed in as, this month's usage, recent merges and a dashboard link.</summary>
+    public Task<JsonObject> StatusAsync(CancellationToken ct = default) => RunAsync(["status"], "", ct);
+
+    /// <summary>Check a commit's or tree's attestation offline against land's public keys (pubkey, a keys file).</summary>
+    public Task<JsonObject> VerifyAsync(string reference, string pubkey, VerifyOptions? options = null, CancellationToken ct = default)
+    {
+        var o = options ?? new VerifyOptions();
+        var a = new List<string> { "verify", reference, "--pubkey", pubkey };
+        if (o.Policy is { } p) a.AddRange(["--policy", p]);
+        if (o.Protected is { } b) a.AddRange(["--protected", b]);
+        if (o.Repo is { } r) a.AddRange(["--repo", r]);
+        return RunAsync(a, "", ct);
+    }
+
+    /// <summary>Whether land checks this repository's GitHub pull requests itself; true/false turns it on or off (owner only).</summary>
+    public Task<JsonObject> GitHubAsync(bool? on = null, CancellationToken ct = default) =>
+        RunAsync(["github", .. on is null ? [] : new[] { on.Value ? "on" : "off" }], "", ct);
+
+    /// <summary>What would make this repository's CI faster, measured by land on its recent merges.</summary>
+    public Task<JsonObject> AdviseAsync(CancellationToken ct = default) => RunAsync(["advise"], "", ct);
+
+    /// <summary>Tell land what it did wrong (no code, no secrets); land's answer comes back once.</summary>
+    public Task<JsonObject> ReportAsync(string title, string? body = null, string? job = null, CancellationToken ct = default) =>
+        RunAsync(["report", "--title", title, .. body is null ? [] : new[] { "--body", body }, .. job is null ? [] : new[] { "--job", job }], "", ct);
+
+    /// <summary>Your reports and land's replies.</summary>
+    public Task<JsonObject> ReportsAsync(CancellationToken ct = default) => RunAsync(["report", "--list"], "", ct);
+
     /// <summary>The output of the tests the last merge refused (all, or the named one); with run, a command in that
-    /// test's view on land's runner.</summary>
+    /// test's view on land's runner, with your local changes (this replaces the old LocalAsync).</summary>
     public Task<JsonObject> LogsAsync(string? name = null, string? run = null, CancellationToken ct = default) =>
         RunAsync(["logs", .. name is null ? [] : new[] { name }, .. run is null ? [] : new[] { "--run", run }], "", ct);
+
+    /// <summary>The account's repositories.</summary>
+    public sealed class ReposApi(Land land)
+    {
+        public Task<JsonObject> ListAsync(CancellationToken ct = default) => land.RunAsync(["repo", "list"], "", ct);
+        /// <summary>Delete one from the account (kept: `land add` in it brings it back). Owner only, not a LAND_TOKEN.</summary>
+        public Task<JsonObject> RmAsync(string name, CancellationToken ct = default) => land.RunAsync(["repo", "rm", name, "--yes"], "", ct);
+    }
+
+    /// <summary>The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`.</summary>
+    public sealed class PlanesApi(Land land)
+    {
+        public Task<JsonObject> ListAsync(CancellationToken ct = default) => land.RunAsync(["plane", "list"], "", ct);
+        /// <summary>Remove a plane (and unregister its repositories), or with repo unregister one repository.</summary>
+        public Task<JsonObject> RmAsync(string? id = null, string? repo = null, CancellationToken ct = default) =>
+            land.RunAsync(["plane", "rm", .. repo is null ? new[] { id ?? "" } : new[] { "--repo", repo }], "", ct);
+    }
 
     public sealed class SecretsApi(Land land)
     {

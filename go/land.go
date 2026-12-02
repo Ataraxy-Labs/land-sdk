@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 )
 
@@ -65,15 +64,13 @@ type MergeAnswer struct {
 	Changes *Changes         `json:"changes"` // nil when nothing landed
 }
 
-// LocalAnswer is `land merge --local`: never a verdict. Signed, Recorded and Landed are always false.
-type LocalAnswer struct {
-	Local    bool   `json:"local"`
-	Signed   bool   `json:"signed"`
-	Recorded bool   `json:"recorded"`
-	Landed   bool   `json:"landed"`
-	Verdict  any    `json:"verdict"`
-	Said     string `json:"said"`
-	Tests    Tests  `json:"tests"`
+// StatusAnswer is `land status`: who this machine is signed in as, this month's usage, recent merges, a dashboard link.
+type StatusAnswer struct {
+	Account         string  `json:"account"`
+	Plan            string  `json:"plan"`
+	ComputeMinutes  float64 `json:"computeMinutes"`
+	IncludedMinutes int     `json:"includedMinutes"`
+	Dashboard       string  `json:"dashboard"`
 }
 
 // Recipe is one item of an add's suggest list: a .land/setup.sh and .land/tests to start from.
@@ -213,30 +210,30 @@ func call[T any](ctx context.Context, l *Land, args []string) (*T, error) {
 	return &t, nil
 }
 
+// MergeOptions are `land merge`'s switches: ResultTree prints the proven tree instead of building a local commit, and
+// Fresh runs every test command, carrying none (a nightly run that catches flaky tests).
+type MergeOptions struct {
+	ResultTree bool
+	Fresh      bool
+}
+
 // Merge merges branches onto a target on land and proves the result. Exit 1 (some refused) is a *RefusedError.
-// With resultTree it passes --result tree.
-func (l *Land) Merge(ctx context.Context, branches []string, onto string, resultTree bool) (*MergeAnswer, error) {
+func (l *Land) Merge(ctx context.Context, branches []string, onto string, o MergeOptions) (*MergeAnswer, error) {
 	a := append(append([]string{"merge"}, branches...), "--onto", onto)
-	if resultTree {
+	if o.ResultTree {
 		a = append(a, "--result", "tree")
+	}
+	if o.Fresh {
+		a = append(a, "--fresh")
 	}
 	return call[MergeAnswer](ctx, l, a)
 }
 
-// Local runs .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict.
-func (l *Land) Local(ctx context.Context, names ...string) (*LocalAnswer, error) {
-	return call[LocalAnswer](ctx, l, append([]string{"merge", "--local"}, names...))
-}
-
-// AddOptions are `land add`'s switches. A nil pointer or a zero leaves that switch out.
+// AddOptions are `land add`'s switches. land sizes a check and bounds its time itself; a .land/tests line's
+// `;; cpu=N` sizes that line.
 type AddOptions struct {
-	DryRun         bool
-	Test           []string
-	AllowTestEdits *bool
-	AllowLowGuard  *bool
-	CPUs           int
-	TimeLimit      int
-	Plane          string
+	DryRun bool
+	Plane  string
 }
 
 // Add connects this repository (or previews with DryRun).
@@ -245,32 +242,102 @@ func (l *Land) Add(ctx context.Context, o AddOptions) (*AddAnswer, error) {
 	if o.DryRun {
 		a = append(a, "--dry-run")
 	}
-	for _, t := range o.Test {
-		a = append(a, "--test", t)
-	}
-	flag := func(name string, v *bool) {
-		if v != nil && *v {
-			a = append(a, "--"+name)
-		} else if v != nil {
-			a = append(a, "--no-"+name)
-		}
-	}
-	flag("allow-test-edits", o.AllowTestEdits)
-	flag("allow-low-guard", o.AllowLowGuard)
-	if o.CPUs != 0 {
-		a = append(a, "--cpus", strconv.Itoa(o.CPUs))
-	}
-	if o.TimeLimit != 0 {
-		a = append(a, "--time-limit", strconv.Itoa(o.TimeLimit))
-	}
 	if o.Plane != "" {
 		a = append(a, "--plane", o.Plane)
 	}
 	return call[AddAnswer](ctx, l, a)
 }
 
+// Status is who this machine is signed in as, this month's usage, recent merges and a dashboard link.
+func (l *Land) Status(ctx context.Context) (*StatusAnswer, error) {
+	return call[StatusAnswer](ctx, l, []string{"status"})
+}
+
+// VerifyOptions are `land verify`'s optional checks.
+type VerifyOptions struct {
+	Policy    string
+	Protected string
+	Repo      string
+}
+
+// Verify checks a commit's or tree's attestation offline against land's public keys (pubkey, a keys file).
+func (l *Land) Verify(ctx context.Context, ref, pubkey string, o VerifyOptions) (map[string]any, error) {
+	a := []string{"verify", ref, "--pubkey", pubkey}
+	for _, kv := range [][2]string{{"--policy", o.Policy}, {"--protected", o.Protected}, {"--repo", o.Repo}} {
+		if kv[1] != "" {
+			a = append(a, kv[0], kv[1])
+		}
+	}
+	return l.Run(ctx, a, "")
+}
+
+// GitHub is whether land checks this repository's GitHub pull requests itself; a non-nil on turns it on or off (the
+// repository's owner only).
+func (l *Land) GitHub(ctx context.Context, on *bool) (map[string]any, error) {
+	a := []string{"github"}
+	if on != nil && *on {
+		a = append(a, "on")
+	} else if on != nil {
+		a = append(a, "off")
+	}
+	return l.Run(ctx, a, "")
+}
+
+// Advise is what would make this repository's CI faster, measured by land on its recent merges.
+func (l *Land) Advise(ctx context.Context) (map[string]any, error) {
+	return l.Run(ctx, []string{"advise"}, "")
+}
+
+// Report tells land what it did wrong (no code, no secrets); body and job may be empty.
+func (l *Land) Report(ctx context.Context, title, body, job string) (map[string]any, error) {
+	a := []string{"report", "--title", title}
+	if body != "" {
+		a = append(a, "--body", body)
+	}
+	if job != "" {
+		a = append(a, "--job", job)
+	}
+	return l.Run(ctx, a, "")
+}
+
+// Reports lists your reports and land's replies.
+func (l *Land) Reports(ctx context.Context) (map[string]any, error) {
+	return l.Run(ctx, []string{"report", "--list"}, "")
+}
+
+// Repos are the account's repositories.
+func (l *Land) Repos() Repos { return Repos{l} }
+
+type Repos struct{ land *Land }
+
+func (r Repos) List(ctx context.Context) (map[string]any, error) {
+	return r.land.Run(ctx, []string{"repo", "list"}, "")
+}
+
+// Rm deletes one from the account (kept: `land add` in it brings it back). Owner only, not a LAND_TOKEN.
+func (r Repos) Rm(ctx context.Context, name string) (map[string]any, error) {
+	return r.land.Run(ctx, []string{"repo", "rm", name, "--yes"}, "")
+}
+
+// Planes are the account's self-hosted data planes. Making one needs the owner's browser: `land plane create`.
+func (l *Land) Planes() Planes { return Planes{l} }
+
+type Planes struct{ land *Land }
+
+func (p Planes) List(ctx context.Context) (map[string]any, error) {
+	return p.land.Run(ctx, []string{"plane", "list"}, "")
+}
+
+// Rm removes a plane (and unregisters its repositories), or with repo unregisters one repository.
+func (p Planes) Rm(ctx context.Context, id, repo string) (map[string]any, error) {
+	if repo != "" {
+		return p.land.Run(ctx, []string{"plane", "rm", "--repo", repo}, "")
+	}
+	return p.land.Run(ctx, []string{"plane", "rm", id}, "")
+}
+
 // Logs is the output of the tests the last merge refused (all, or the named one); with run, a command in that test's
-// view on land's runner.
+// view on land's runner, with your local changes (this replaces the old Local: land runs tests only in its own view).
 func (l *Land) Logs(ctx context.Context, name string, run *string) (*LogsAnswer, error) {
 	a := []string{"logs"}
 	if name != "" {

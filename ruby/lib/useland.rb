@@ -48,13 +48,33 @@ module Useland
     def rm(name) = @land.run(["secret", "rm", name])
   end
 
+  # The account's repositories.
+  class Repos
+    def initialize(land) = @land = land
+
+    def list = @land.run(%w[repo list])
+    # Delete one from the account (kept: `land add` in it brings it back). Owner only, not a LAND_TOKEN.
+    def rm(name) = @land.run(["repo", "rm", name, "--yes"])
+  end
+
+  # The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`.
+  class Planes
+    def initialize(land) = @land = land
+
+    def list = @land.run(%w[plane list])
+    # Remove a plane (and unregister its repositories), or with repo: unregister one repository.
+    def rm(id = nil, repo: nil) = @land.run(["plane", "rm", *(repo ? ["--repo", repo] : [id.to_s])])
+  end
+
   # Runs the land CLI. With no arguments it runs `land` on PATH in this process's working directory.
   class Land
-    attr_reader :secrets
+    attr_reader :secrets, :repos, :planes
 
     def initialize(bin: "land", cwd: nil, env: {})
       @bin, @cwd, @env = bin, cwd, env
       @secrets = Secrets.new(self)
+      @repos = Repos.new(self)
+      @planes = Planes.new(self)
     end
 
     # Run `land <args> --json` and return its JSON; a non-zero exit raises the typed error.
@@ -75,28 +95,43 @@ module Useland
     end
 
     # Merge branches onto a target on land and prove the result. Exit 1 (some refused) raises RefusedError.
-    def merge(branches, onto:, result_tree: false)
-      run(["merge", *branches, "--onto", onto, *(result_tree ? %w[--result tree] : [])])
+    # fresh: runs every test command, carrying none (a nightly run that catches flaky tests).
+    def merge(branches, onto:, result_tree: false, fresh: false)
+      run(["merge", *branches, "--onto", onto, *(result_tree ? %w[--result tree] : []), *(fresh ? ["--fresh"] : [])])
     end
 
-    # Run .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict.
-    def local(*names) = run(["merge", "--local", *names])
+    # Connect this repository (or preview with dry_run). land sizes a check and bounds its time itself; a
+    # .land/tests line's `;; cpu=N` sizes that line.
+    def add(dry_run: false, plane: nil)
+      run(["add", *(dry_run ? ["--dry-run"] : []), *(plane ? ["--plane", plane] : [])])
+    end
 
-    # Connect this repository (or preview with dry_run). A nil leaves that switch out.
-    def add(dry_run: false, test: [], allow_test_edits: nil, allow_low_guard: nil, cpus: nil, time_limit: nil, plane: nil)
-      a = ["add"]
-      a << "--dry-run" if dry_run
-      test.each { |t| a.push("--test", t) }
-      a << (allow_test_edits ? "--allow-test-edits" : "--no-allow-test-edits") unless allow_test_edits.nil?
-      a << (allow_low_guard ? "--allow-low-guard" : "--no-allow-low-guard") unless allow_low_guard.nil?
-      a.push("--cpus", cpus.to_s) if cpus
-      a.push("--time-limit", time_limit.to_s) if time_limit
-      a.push("--plane", plane) if plane
+    # Who this machine is signed in as, this month's usage, recent merges and a dashboard link.
+    def status = run(["status"])
+
+    # Check a commit's or tree's attestation offline against land's public keys (pubkey, a keys file).
+    def verify(ref, pubkey:, policy: nil, protected: nil, repo: nil)
+      a = ["verify", ref, "--pubkey", pubkey]
+      { "--policy" => policy, "--protected" => protected, "--repo" => repo }.each { |k, v| a.push(k, v) if v }
       run(a)
     end
 
+    # Whether land checks this repository's GitHub pull requests itself; on: true/false turns it on or off (owner only).
+    def github(on: nil) = run(["github", *(on.nil? ? [] : [on ? "on" : "off"])])
+
+    # What would make this repository's CI faster, measured by land on its recent merges.
+    def advise = run(["advise"])
+
+    # Tell land what it did wrong (no code, no secrets); land's answer comes back once.
+    def report(title, body: nil, job: nil)
+      run(["report", "--title", title, *(body ? ["--body", body] : []), *(job ? ["--job", job] : [])])
+    end
+
+    # Your reports and land's replies.
+    def reports = run(["report", "--list"])
+
     # The output of the tests the last merge refused (all, or the named one); with `run`, a command in that test's
-    # view on land's runner.
+    # view on land's runner, with your local changes (this replaces the old `local`).
     def logs(name = nil, run: nil)
       self.run(["logs", *(name ? [name] : []), *(run.nil? ? [] : ["--run", run])])
     end

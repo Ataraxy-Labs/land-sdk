@@ -30,8 +30,19 @@ defmodule UselandTest do
     assert {:error, %Useland.Error{kind: :still_running, fix: "land add"}} = Useland.add(land)
   end
 
-  test "a local run is never signed", %{land: land} do
-    assert {:ok, %{"signed" => false, "tests" => %{"ran_units" => [%{"name" => "spec"}]}}} = Useland.local(land)
+  test "merge fresh", %{land: land, log: log} do
+    assert {:ok, _} = Useland.merge(land, ["sub/ok"], "main", fresh: true)
+    assert argv(log) == "merge sub/ok --onto main --fresh --json"
+  end
+
+  test "status, repos, github and verify", %{land: land, log: log} do
+    assert {:ok, %{"plan" => "glider"}} = Useland.status(land)
+    assert {:ok, _} = Useland.Repos.rm(land, "me/shop")
+    assert argv(log) == "repo rm me/shop --yes --json"
+    assert {:ok, %{"on" => true}} = Useland.github(land, on: true)
+    assert argv(log) == "github on --json"
+    assert {:ok, %{"ok" => true}} = Useland.verify(land, "HEAD", "keys.json", protected: "main")
+    assert argv(log) == "verify HEAD --pubkey keys.json --protected main --json"
   end
 
   test "a secret's value goes on stdin", %{land: land, log: log} do
@@ -41,8 +52,8 @@ defmodule UselandTest do
   end
 
   test "add and logs switches", %{land: land, log: log} do
-    assert {:error, _} = Useland.add(land, dry_run: true, test: ["pytest -q"], allow_test_edits: false, cpus: 4)
-    assert argv(log) == "add --dry-run --test pytest -q --no-allow-test-edits --cpus 4 --json"
+    assert {:error, _} = Useland.add(land, dry_run: true, plane: "pl1")
+    assert argv(log) == "add --dry-run --plane pl1 --json"
     assert {:error, _} = Useland.logs(land, "users", run: "ls")
     assert argv(log) == "logs users --run ls --json"
   end

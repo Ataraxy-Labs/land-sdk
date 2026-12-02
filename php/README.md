@@ -8,7 +8,7 @@ It is not published to Packagist yet. Add the public repository to Composer.
 
 ```sh
 composer config repositories.land-sdk vcs https://github.com/Ataraxy-Labs/land-sdk
-composer require ataraxy-labs/useland:^0.1
+composer require ataraxy-labs/useland:^0.2
 ```
 
 ```php
@@ -25,7 +25,7 @@ try {
     echo $e->fix;
 }
 
-$land->local("spec");                          // run .land/tests on this machine, unsigned and never a verdict
+$land->status();                               // who you are, this month's usage, recent merges
 $land->add(dryRun: true);                      // what an add would send, and recipes to start from
 $land->logs("users");                          // the output of a refused test
 $land->logs("users", run: "ls -la");           // a command in that test's view on land's runner
@@ -37,7 +37,7 @@ Each one extends `Useland\LandException`, so catching that catches them all.
 
 | exit | exception | means |
 |---|---|---|
-| 1 | `RefusedException` | a branch was refused or a local test failed (the answer still holds what landed) |
+| 1 | `RefusedException` | a branch was refused (the answer still holds what landed) |
 | 2 | `UsageException` | a usage or local error |
 | 3 | `StillRunningException` | land is still working, so make the same call again |
 | 4 | `CouldNotCheckException` | land could not check, so make the same call again |

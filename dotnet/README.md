@@ -7,7 +7,7 @@ in the environment). Install the `land` CLI first. No dependencies beyond `Syste
 It is not published to NuGet yet. Reference the project from a clone of the public repository.
 
 ```sh
-git clone --branch v0.1.0 https://github.com/Ataraxy-Labs/land-sdk
+git clone --branch v0.2.0 https://github.com/Ataraxy-Labs/land-sdk
 dotnet add reference land-sdk/dotnet/Useland/Useland.csproj
 ```
 
@@ -38,7 +38,7 @@ Each one extends `LandException`, so catching that catches them all.
 
 | exit | exception | means |
 |---|---|---|
-| 1 | `RefusedException` | a branch was refused or a local test failed (the answer still holds what landed) |
+| 1 | `RefusedException` | a branch was refused (the answer still holds what landed) |
 | 2 | `UsageException` | a usage or local error |
 | 3 | `StillRunningException` | land is still working, so make the same call again |
 | 4 | `CouldNotCheckException` | land could not check, so make the same call again |

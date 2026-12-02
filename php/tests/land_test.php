@@ -55,10 +55,18 @@ test('exit 2 carries fix and docs', function (Land $land) {
 test('exit 3 is still running', function (Land $land) {
     eq('land add', throws(StillRunningException::class, fn () => $land->add())->fix);
 });
-test('a local run is never signed', function (Land $land) {
-    $a = $land->local();
-    eq(false, $a['signed']);
-    eq('spec', $a['tests']['ran_units'][0]['name']);
+test('merge fresh', function (Land $land, string $log) use ($argv_of) {
+    $land->merge(['sub/ok'], onto: 'main', fresh: true);
+    eq('merge sub/ok --onto main --fresh --json', $argv_of($log));
+});
+test('status, repos, github and verify', function (Land $land, string $log) use ($argv_of) {
+    eq('glider', $land->status()['plan']);
+    $land->repos->rm('me/shop');
+    eq('repo rm me/shop --yes --json', $argv_of($log));
+    eq(true, $land->github(true)['on']);
+    eq('github on --json', $argv_of($log));
+    eq(true, $land->verify('HEAD', 'keys.json', protected: 'main')['ok']);
+    eq('verify HEAD --pubkey keys.json --protected main --json', $argv_of($log));
 });
 test("a secret's value goes on stdin", function (Land $land, string $log) use ($argv_of) {
     $land->secrets->set('STRIPE_KEY', 'sk_test_1');
@@ -66,11 +74,11 @@ test("a secret's value goes on stdin", function (Land $land, string $log) use ($
     eq('sk_test_1', file_get_contents("$log.stdin"));
 });
 test('add and logs switches', function (Land $land, string $log) use ($argv_of) {
-    throws(StillRunningException::class, fn () => $land->add(dryRun: true, test: ['pytest -q'], allowTestEdits: false, cpus: 4));
-    eq('add --dry-run --test pytest -q --no-allow-test-edits --cpus 4 --json', $argv_of($log));
+    throws(StillRunningException::class, fn () => $land->add(dryRun: true, plane: 'pl1'));
+    eq('add --dry-run --plane pl1 --json', $argv_of($log));
     throws(UsageException::class, fn () => $land->logs('users', run: 'ls'));
     eq('logs users --run ls --json', $argv_of($log));
 });
 
-echo $failed === 0 ? "7 passed\n" : "$failed failed\n";
+echo $failed === 0 ? "8 passed\n" : "$failed failed\n";
 exit($failed === 0 ? 0 : 1);

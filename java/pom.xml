@@ -2,7 +2,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>dev.useland</groupId>
   <artifactId>useland</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <name>useland</name>
   <description>Typed wrappers over the land CLI's --json output</description>
   <licenses><license><name>MIT</name></license></licenses>

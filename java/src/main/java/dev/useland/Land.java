@@ -44,15 +44,20 @@ public final class Land {
         return this;
     }
 
-    /** {@code land add}'s switches. A null leaves that switch out. */
+    /**
+     * {@code land add}'s switches. land sizes a check and bounds its time itself; a .land/tests line's
+     * {@code ;; cpu=N} sizes that line.
+     */
     public static final class AddOptions {
         public boolean dryRun;
-        public List<String> test = List.of();
-        public Boolean allowTestEdits;
-        public Boolean allowLowGuard;
-        public Integer cpus;
-        public Integer timeLimit;
         public String plane;
+    }
+
+    /** {@code land verify}'s optional checks. A null leaves that check out. */
+    public static final class VerifyOptions {
+        public String policy;
+        public String protectedBranch;
+        public String repo;
     }
 
     /** Run {@code land <args> --json} and return its JSON. A non-zero exit throws the typed exception. */
@@ -114,17 +119,16 @@ public final class Land {
 
     /** With resultTree it passes {@code --result tree}. */
     public Map<String, Object> merge(List<String> branches, String onto, boolean resultTree) {
+        return merge(branches, onto, resultTree, false);
+    }
+
+    /** fresh runs every test command, carrying none (a nightly run that catches flaky tests). */
+    public Map<String, Object> merge(List<String> branches, String onto, boolean resultTree, boolean fresh) {
         List<String> a = new ArrayList<>(List.of("merge"));
         a.addAll(branches);
         a.addAll(List.of("--onto", onto));
         if (resultTree) a.addAll(List.of("--result", "tree"));
-        return run(a);
-    }
-
-    /** Run .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict. */
-    public Map<String, Object> local(String... names) {
-        List<String> a = new ArrayList<>(List.of("merge", "--local"));
-        a.addAll(List.of(names));
+        if (fresh) a.add("--fresh");
         return run(a);
     }
 
@@ -137,18 +141,84 @@ public final class Land {
     public Map<String, Object> add(AddOptions o) {
         List<String> a = new ArrayList<>(List.of("add"));
         if (o.dryRun) a.add("--dry-run");
-        for (String t : o.test) a.addAll(List.of("--test", t));
-        if (o.allowTestEdits != null) a.add(o.allowTestEdits ? "--allow-test-edits" : "--no-allow-test-edits");
-        if (o.allowLowGuard != null) a.add(o.allowLowGuard ? "--allow-low-guard" : "--no-allow-low-guard");
-        if (o.cpus != null) a.addAll(List.of("--cpus", o.cpus.toString()));
-        if (o.timeLimit != null) a.addAll(List.of("--time-limit", o.timeLimit.toString()));
         if (o.plane != null) a.addAll(List.of("--plane", o.plane));
         return run(a);
     }
 
+    /** Who this machine is signed in as, this month's usage, recent merges and a dashboard link. */
+    public Map<String, Object> status() {
+        return run(List.of("status"));
+    }
+
+    /** Check a commit's or tree's attestation offline against land's public keys (pubkey, a keys file). */
+    public Map<String, Object> verify(String ref, String pubkey, VerifyOptions o) {
+        List<String> a = new ArrayList<>(List.of("verify", ref, "--pubkey", pubkey));
+        if (o != null && o.policy != null) a.addAll(List.of("--policy", o.policy));
+        if (o != null && o.protectedBranch != null) a.addAll(List.of("--protected", o.protectedBranch));
+        if (o != null && o.repo != null) a.addAll(List.of("--repo", o.repo));
+        return run(a);
+    }
+
+    /** Whether land checks this repository's GitHub pull requests itself; true/false turns it on or off (owner only). */
+    public Map<String, Object> github(Boolean on) {
+        List<String> a = new ArrayList<>(List.of("github"));
+        if (on != null) a.add(on ? "on" : "off");
+        return run(a);
+    }
+
+    /** What would make this repository's CI faster, measured by land on its recent merges. */
+    public Map<String, Object> advise() {
+        return run(List.of("advise"));
+    }
+
+    /** Tell land what it did wrong (no code, no secrets); body and job may be null. */
+    public Map<String, Object> report(String title, String body, String job) {
+        List<String> a = new ArrayList<>(List.of("report", "--title", title));
+        if (body != null) a.addAll(List.of("--body", body));
+        if (job != null) a.addAll(List.of("--job", job));
+        return run(a);
+    }
+
+    /** Your reports and land's replies. */
+    public Map<String, Object> reports() {
+        return run(List.of("report", "--list"));
+    }
+
+    /** The account's repositories. */
+    public Repos repos() {
+        return new Repos();
+    }
+
+    public final class Repos {
+        public Map<String, Object> list() {
+            return run(List.of("repo", "list"));
+        }
+
+        /** Delete one from the account (kept: {@code land add} in it brings it back). Owner only, not a LAND_TOKEN. */
+        public Map<String, Object> rm(String name) {
+            return run(List.of("repo", "rm", name, "--yes"));
+        }
+    }
+
+    /** The account's self-hosted data planes. Making one needs the owner's browser: {@code land plane create}. */
+    public Planes planes() {
+        return new Planes();
+    }
+
+    public final class Planes {
+        public Map<String, Object> list() {
+            return run(List.of("plane", "list"));
+        }
+
+        /** Remove a plane (and unregister its repositories), or with repo (id null) unregister one repository. */
+        public Map<String, Object> rm(String id, String repo) {
+            return repo != null ? run(List.of("plane", "rm", "--repo", repo)) : run(List.of("plane", "rm", id));
+        }
+    }
+
     /**
      * The output of the tests the last merge refused (all when name is null, or the named one). With run, a command
-     * in that test's view on land's runner.
+     * in that test's view on land's runner, with your local changes (this replaces the old local()).
      */
     public Map<String, Object> logs(String name, String run) {
         List<String> a = new ArrayList<>(List.of("logs"));

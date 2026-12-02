@@ -66,15 +66,13 @@ export interface MergeAnswer {
   [k: string]: unknown
 }
 
-/** `land merge --local`: never a verdict. `signed`, `recorded` and `landed` are always false. */
-export interface LocalAnswer {
-  local: true
-  signed: false
-  recorded: false
-  landed: false
-  verdict: null
-  said: string
-  tests: Tests
+/** `land status`: who this machine is signed in as, this month's usage, recent merges and a dashboard link. */
+export interface StatusAnswer {
+  account?: string
+  plan?: string | null
+  computeMinutes?: number
+  includedMinutes?: number
+  dashboard?: string
   [k: string]: unknown
 }
 
@@ -158,32 +156,72 @@ export class Land {
     return answer as T
   }
 
-  /** Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedError. */
-  merge(branches: string[], onto: string, opts: { resultTree?: boolean } = {}): Promise<MergeAnswer> {
-    return this.run<MergeAnswer>(["merge", ...branches, "--onto", onto, ...(opts.resultTree ? ["--result", "tree"] : [])])
+  /** Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedError.
+   *  `fresh` runs every test command, carrying none (a nightly run that catches flaky tests). */
+  merge(branches: string[], onto: string, opts: { resultTree?: boolean; fresh?: boolean } = {}): Promise<MergeAnswer> {
+    return this.run<MergeAnswer>([
+      "merge", ...branches, "--onto", onto,
+      ...(opts.resultTree ? ["--result", "tree"] : []),
+      ...(opts.fresh ? ["--fresh"] : []),
+    ])
   }
 
-  /** Run .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict. */
-  local(names: string[] = []): Promise<LocalAnswer> {
-    return this.run<LocalAnswer>(["merge", "--local", ...names])
+  /** Connect this repository (or preview with dryRun). land sizes a check and bounds its time itself; a
+   *  `.land/tests` line's `;; cpu=N` sizes that line. */
+  add(opts: { dryRun?: boolean; plane?: string } = {}): Promise<AddAnswer> {
+    return this.run<AddAnswer>(["add", ...(opts.dryRun ? ["--dry-run"] : []), ...(opts.plane ? ["--plane", opts.plane] : [])])
   }
 
-  /** Connect this repository (or preview with dryRun). */
-  add(opts: { dryRun?: boolean; test?: string[]; allowTestEdits?: boolean; allowLowGuard?: boolean; cpus?: number; timeLimit?: number; plane?: string } = {}): Promise<AddAnswer> {
-    const a = ["add"]
-    if (opts.dryRun) a.push("--dry-run")
-    for (const t of opts.test ?? []) a.push("--test", t)
-    if (opts.allowTestEdits !== undefined) a.push(opts.allowTestEdits ? "--allow-test-edits" : "--no-allow-test-edits")
-    if (opts.allowLowGuard !== undefined) a.push(opts.allowLowGuard ? "--allow-low-guard" : "--no-allow-low-guard")
-    if (opts.cpus !== undefined) a.push("--cpus", String(opts.cpus))
-    if (opts.timeLimit !== undefined) a.push("--time-limit", String(opts.timeLimit))
-    if (opts.plane) a.push("--plane", opts.plane)
-    return this.run<AddAnswer>(a)
+  /** Who this machine is signed in as, this month's usage, recent merges and a dashboard link. */
+  status(): Promise<StatusAnswer> {
+    return this.run<StatusAnswer>(["status"])
   }
 
-  /** The output of the tests the last merge refused; with `run`, a command in that test's view on land's runner. */
+  /** The output of the tests the last merge refused; with `run`, a command in that test's view on land's runner, with
+   *  your local changes (this replaces the old `local()`: land runs tests only in its own view). */
   logs(name?: string, run?: string): Promise<LogsAnswer> {
     return this.run<LogsAnswer>(["logs", ...(name ? [name] : []), ...(run !== undefined ? ["--run", run] : [])])
+  }
+
+  /** Check a commit's or tree's attestation offline against land's public keys (`pubkey`, a keys file). */
+  verify(ref: string, pubkey: string, opts: { policy?: string; protected?: string; repo?: string } = {}): Promise<Record<string, unknown>> {
+    const a = ["verify", ref, "--pubkey", pubkey]
+    if (opts.policy) a.push("--policy", opts.policy)
+    if (opts.protected) a.push("--protected", opts.protected)
+    if (opts.repo) a.push("--repo", opts.repo)
+    return this.run(a)
+  }
+
+  /** Whether land checks this repository's GitHub pull requests itself; `true`/`false` turns it on or off (owner only). */
+  github(on?: boolean): Promise<Record<string, unknown>> {
+    return this.run(["github", ...(on === undefined ? [] : [on ? "on" : "off"])])
+  }
+
+  /** What would make this repository's CI faster, measured by land on its recent merges. */
+  advise(): Promise<Record<string, unknown>> {
+    return this.run(["advise"])
+  }
+
+  /** Tell land what it did wrong (no code, no secrets); land's answer comes back once. */
+  report(title: string, opts: { body?: string; job?: string } = {}): Promise<Record<string, unknown>> {
+    return this.run(["report", "--title", title, ...(opts.body ? ["--body", opts.body] : []), ...(opts.job ? ["--job", opts.job] : [])])
+  }
+
+  /** Your reports and land's replies. */
+  reports(): Promise<Record<string, unknown>> {
+    return this.run(["report", "--list"])
+  }
+
+  /** The account's repositories; `rm` deletes one (kept: `land add` in it brings it back). Owner only. */
+  readonly repos = {
+    list: () => this.run(["repo", "list"]),
+    rm: (name: string) => this.run(["repo", "rm", name, "--yes"]),
+  }
+
+  /** The account's self-hosted data planes. Making one needs the owner's browser: run `land plane create`. */
+  readonly planes = {
+    list: () => this.run(["plane", "list"]),
+    rm: (opts: { id?: string; repo?: string }) => this.run(["plane", "rm", ...(opts.repo ? ["--repo", opts.repo] : [opts.id ?? ""])]),
   }
 
   /** This repository's secrets. A value goes on stdin, never in an argument. */

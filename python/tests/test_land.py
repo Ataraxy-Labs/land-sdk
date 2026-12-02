@@ -41,10 +41,24 @@ class LandTest(unittest.TestCase):
             self.land.add()
         self.assertEqual(e.exception.fix, "land add")
 
-    def test_a_local_run_is_never_signed(self):
-        a = self.land.local()
-        self.assertIs(a["signed"], False)
-        self.assertEqual(a["tests"]["ran_units"][0]["name"], "spec")
+    def test_merge_fresh_passes_the_flag(self):
+        self.land.merge(["sub/ok"], "main", fresh=True)
+        self.assertEqual(argv(), "merge sub/ok --onto main --fresh --json")
+
+    def test_add_sends_only_flags_land_still_takes(self):
+        with self.assertRaises(StillRunningError):
+            self.land.add(dry_run=True, plane="pl1")
+        self.assertEqual(argv(), "add --dry-run --plane pl1 --json")
+
+    def test_status_repos_github_verify(self):
+        self.assertEqual(self.land.status()["plan"], "glider")
+        self.assertEqual(self.land.repos.list()["repos"][0]["name"], "me/shop")
+        self.land.repos.rm("me/shop")
+        self.assertEqual(argv(), "repo rm me/shop --yes --json")
+        self.assertIs(self.land.github(on=True)["on"], True)
+        self.assertEqual(argv(), "github on --json")
+        self.assertIs(self.land.verify("HEAD", "keys.json", protected="main")["ok"], True)
+        self.assertEqual(argv(), "verify HEAD --pubkey keys.json --protected main --json")
 
     def test_a_secrets_value_goes_on_stdin(self):
         self.land.secrets.set("STRIPE_KEY", "sk_test_1")

@@ -90,47 +90,86 @@ defmodule Useland do
 
   @doc """
   Merge branches onto a target on land and prove the result. Exit 1 (some refused) is an error of kind `:refused`.
-  With `result_tree: true` it passes `--result tree`.
+  Options: `result_tree: true` passes `--result tree`; `fresh: true` runs every test command, carrying none (a nightly
+  run that catches flaky tests).
   """
   def merge(land, branches, onto, opts \\ []) do
-    run(land, ["merge" | branches] ++ ["--onto", onto] ++ if(opts[:result_tree], do: ["--result", "tree"], else: []))
-  end
-
-  @doc "Run .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict."
-  def local(land, names \\ []), do: run(land, ["merge", "--local" | names])
-
-  @doc """
-  Connect this repository (or preview with `dry_run: true`). Options are `:dry_run`, `:test` (a list),
-  `:allow_test_edits`, `:allow_low_guard`, `:cpus`, `:time_limit` and `:plane`. A missing option leaves its switch out.
-  """
-  def add(land, opts \\ []) do
-    flag = fn name, key ->
-      case opts[key] do
-        nil -> []
-        true -> ["--" <> name]
-        false -> ["--no-" <> name]
-      end
-    end
-
-    num = fn name, key -> if opts[key], do: ["--" <> name, to_string(opts[key])], else: [] end
-
     run(
       land,
-      ["add"] ++
-        if(opts[:dry_run], do: ["--dry-run"], else: []) ++
-        Enum.flat_map(opts[:test] || [], &["--test", &1]) ++
-        flag.("allow-test-edits", :allow_test_edits) ++
-        flag.("allow-low-guard", :allow_low_guard) ++
-        num.("cpus", :cpus) ++ num.("time-limit", :time_limit) ++ num.("plane", :plane)
+      ["merge" | branches] ++
+        ["--onto", onto] ++
+        if(opts[:result_tree], do: ["--result", "tree"], else: []) ++
+        if(opts[:fresh], do: ["--fresh"], else: [])
     )
   end
 
   @doc """
+  Connect this repository (or preview with `dry_run: true`). Options are `:dry_run` and `:plane`. land sizes a check and
+  bounds its time itself; a `.land/tests` line's `;; cpu=N` sizes that line.
+  """
+  def add(land, opts \\ []) do
+    run(
+      land,
+      ["add"] ++
+        if(opts[:dry_run], do: ["--dry-run"], else: []) ++
+        if(opts[:plane], do: ["--plane", opts[:plane]], else: [])
+    )
+  end
+
+  @doc "Who this machine is signed in as, this month's usage, recent merges and a dashboard link."
+  def status(land), do: run(land, ["status"])
+
+  @doc """
+  Check a commit's or tree's attestation offline against land's public keys (`pubkey`, a keys file). Options are
+  `:policy`, `:protected` and `:repo`.
+  """
+  def verify(land, ref, pubkey, opts \\ []) do
+    extra = Enum.flat_map([policy: "--policy", protected: "--protected", repo: "--repo"], fn {k, f} -> if opts[k], do: [f, opts[k]], else: [] end)
+    run(land, ["verify", ref, "--pubkey", pubkey] ++ extra)
+  end
+
+  @doc "Whether land checks this repository's GitHub pull requests itself; `on: true`/`false` turns it on or off."
+  def github(land, opts \\ []) do
+    run(land, ["github"] ++ case Keyword.fetch(opts, :on) do
+      {:ok, true} -> ["on"]
+      {:ok, false} -> ["off"]
+      :error -> []
+    end)
+  end
+
+  @doc "What would make this repository's CI faster, measured by land on its recent merges."
+  def advise(land), do: run(land, ["advise"])
+
+  @doc "Tell land what it did wrong (no code, no secrets). Options are `:body` and `:job`."
+  def report(land, title, opts \\ []) do
+    run(land, ["report", "--title", title] ++ if(opts[:body], do: ["--body", opts[:body]], else: []) ++ if(opts[:job], do: ["--job", opts[:job]], else: []))
+  end
+
+  @doc "Your reports and land's replies."
+  def reports(land), do: run(land, ["report", "--list"])
+
+  @doc """
   The output of the tests the last merge refused (all, or the named one). With `run: "cmd"` it runs a command in that
-  test's view on land's runner.
+  test's view on land's runner, with your local changes (this replaces the old `local`).
   """
   def logs(land, name \\ nil, opts \\ []) do
     run(land, ["logs"] ++ if(name, do: [name], else: []) ++ if(opts[:run], do: ["--run", opts[:run]], else: []))
+  end
+
+  defmodule Repos do
+    @moduledoc "The account's repositories."
+    def list(land), do: Useland.run(land, ["repo", "list"])
+    @doc "Delete one from the account (kept: `land add` in it brings it back). Owner only, not a LAND_TOKEN."
+    def rm(land, name), do: Useland.run(land, ["repo", "rm", name, "--yes"])
+  end
+
+  defmodule Planes do
+    @moduledoc "The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`."
+    def list(land), do: Useland.run(land, ["plane", "list"])
+    @doc "Remove a plane (and unregister its repositories), or with `repo:` unregister one repository."
+    def rm(land, id \\ nil, opts \\ []) do
+      Useland.run(land, ["plane", "rm"] ++ if(opts[:repo], do: ["--repo", opts[:repo]], else: [to_string(id)]))
+    end
   end
 
   defmodule Secrets do

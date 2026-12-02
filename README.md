@@ -15,12 +15,12 @@ Python is on PyPI. The others are not on a package registry yet, so each one ins
 | Language | Folder | Install |
 |---|---|---|
 | Python | [`python`](python) | `pip install useland` |
-| TypeScript | [`typescript`](typescript) | `npm install https://github.com/Ataraxy-Labs/land-sdk/releases/download/v0.1.0/useland-0.1.0.tgz` |
-| Go | [`go`](go) | `go get github.com/Ataraxy-Labs/land-sdk/go@v0.1.0` |
-| Rust | [`rust`](rust) | `useland = { git = "https://github.com/Ataraxy-Labs/land-sdk", tag = "v0.1.0" }` in `Cargo.toml` |
-| Ruby | [`ruby`](ruby) | `gem "useland", git: "https://github.com/Ataraxy-Labs/land-sdk", tag: "v0.1.0", glob: "ruby/*.gemspec"` in the `Gemfile` |
-| Elixir | [`elixir`](elixir) | `{:useland, git: "https://github.com/Ataraxy-Labs/land-sdk", tag: "v0.1.0", sparse: "elixir"}` in `mix.exs` |
-| PHP | [`php`](php) | `composer config repositories.land-sdk vcs https://github.com/Ataraxy-Labs/land-sdk` then `composer require ataraxy-labs/useland:^0.1` |
+| TypeScript | [`typescript`](typescript) | `npm install https://github.com/Ataraxy-Labs/land-sdk/releases/download/v0.2.0/useland-0.2.0.tgz` |
+| Go | [`go`](go) | `go get github.com/Ataraxy-Labs/land-sdk/go@v0.2.0` |
+| Rust | [`rust`](rust) | `useland = { git = "https://github.com/Ataraxy-Labs/land-sdk", tag = "v0.2.0" }` in `Cargo.toml` |
+| Ruby | [`ruby`](ruby) | `gem "useland", git: "https://github.com/Ataraxy-Labs/land-sdk", tag: "v0.2.0", glob: "ruby/*.gemspec"` in the `Gemfile` |
+| Elixir | [`elixir`](elixir) | `{:useland, git: "https://github.com/Ataraxy-Labs/land-sdk", tag: "v0.2.0", sparse: "elixir"}` in `mix.exs` |
+| PHP | [`php`](php) | `composer config repositories.land-sdk vcs https://github.com/Ataraxy-Labs/land-sdk` then `composer require ataraxy-labs/useland:^0.2` |
 | Java | [`java`](java) | clone this repository, then `cd java && mvn install`, or compile `java/src/main/java` with `javac` |
 | .NET | [`dotnet`](dotnet) | clone this repository, then `dotnet add reference land-sdk/dotnet/Useland/Useland.csproj` |
 
@@ -30,18 +30,26 @@ Python is on PyPI. The others are not on a package registry yet, so each one ins
 
 ## What every SDK has
 
-- `merge` merges branches onto a target and returns the result, with the push command that moves main
-- `local` runs `.land/tests` on this machine
+- `merge` merges branches onto a target and returns the result, with the push command that moves main (`fresh` runs every test, carrying none)
 - `add` connects a repository, with a dry run
-- `logs` gives the output of a refused test, and runs a command in the view it failed in
+- `status` says who you are, this month's usage and recent merges
+- `logs` gives the output of a refused test, and runs a command in the view it failed in, with your local changes
+- `verify` checks a commit's attestation offline
+- `github` turns on land's own checks of a repository's pull requests
+- `advise` says what would make the repository's CI faster
+- `report` tells land what it did wrong, and `reports` lists the answers
 - `secrets` sets, lists and removes a repository's secrets, sending values on stdin
+- `repos` and `planes` list and remove the account's repositories and self-hosted planes
 - `run` gives the whole JSON object of any call
+
+0.2.0 follows land 0.5: `local` is gone (land runs tests only in its own view; `logs` with a command replaces it), and
+`add` takes only `dry_run` and `plane`, because land now sizes a check and bounds its time itself.
 
 Every non-zero exit of the CLI becomes a typed error that carries the code, the command that fixes it, a docs link and the whole answer.
 
 | exit | error | means |
 |---|---|---|
-| 1 | refused | a branch was refused or a local test failed |
+| 1 | refused | a branch was refused |
 | 2 | usage | a usage or local error |
 | 3 | still running | land is still working, so make the same call again |
 | 4 | could not check | land could not check, so make the same call again |

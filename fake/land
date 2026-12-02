@@ -5,8 +5,18 @@ cat > "$FAKE_LAND_LOG.stdin"
 case "$1 $2" in
   "merge sub/ok") echo '{"landed":["sub/ok"],"refused":[],"result":"abc","push":"git push --atomic origin abc:main refs/land/attestations"}' ;;
   "merge sub/bad") echo '{"landed":[],"refused":[{"branch":"sub/bad","test":"users"}]}'; exit 1 ;;
-  "merge --local") echo '{"local":true,"signed":false,"recorded":false,"landed":false,"verdict":null,"said":"unsigned","tests":{"total":1,"ran":1,"failed":0,"ran_units":[{"name":"spec","state":"ran","seconds":0.4}]}}' ;;
+  "merge --local") echo '{"error":"land merge --local is gone","fix":"land logs --run '"'"'<command>'"'"'","docs":"https://docs.useland.dev/errors#exit-2"}'; exit 2 ;;
   "secret set") echo '{"set":"STRIPE_KEY","repo":"me/shop"}' ;;
   "logs users") echo '{"error":"no merge on this machine was refused","fix":"land merge <branch>... --onto main","docs":"https://docs.useland.dev/errors#exit-2"}'; exit 2 ;;
+  "status --json") echo '{"account":"me","plan":"glider","computeMinutes":159,"includedMinutes":25000,"dashboard":"https://useland.dev/dashboard"}' ;;
+  "repo list") echo '{"repos":[{"name":"me/shop","landed":3,"refused":1}]}' ;;
+  "repo rm") echo '{"removed":"me/shop"}' ;;
+  "github --json") echo '{"on":false,"repo":"me/shop","check":"land onto main"}' ;;
+  "github on") echo '{"on":true,"repo":"me/shop","check":"land onto main"}' ;;
+  "verify HEAD") echo '{"ok":true,"tree":"abc","tests":3}' ;;
+  "advise --json") echo '{"items":[]}' ;;
+  "report --title") echo '{"filed":"r1"}' ;;
+  "report --list") echo '{"reports":[]}' ;;
+  "plane list") echo '{"planes":[]}' ;;
   *) echo '{"job":"j1","state":"running","again":"land add"}'; exit 3 ;;
 esac

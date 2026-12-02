@@ -65,13 +65,21 @@ public final class LandTest {
         });
         test("exit 3 is still running", (land, log) ->
                 eq("land add", thrown(LandException.StillRunning.class, land::add).fix));
-        test("a local run is never signed", (land, log) -> {
-            Map<String, Object> a = land.local();
-            eq(false, a.get("signed"));
-            Map<String, Object> tests = (Map<String, Object>) a.get("tests");
-            eq("spec", ((Map<String, Object>) ((List<Object>) tests.get("ran_units")).get(0)).get("name"));
-            eq(0.4, ((Map<String, Object>) ((List<Object>) tests.get("ran_units")).get(0)).get("seconds"));
-            eq(1L, tests.get("total"));
+        test("merge fresh", (land, log) -> {
+            land.merge(List.of("sub/ok"), "main", false, true);
+            eq("merge sub/ok --onto main --fresh --json", argv(log));
+        });
+        test("status, repos, github and verify", (land, log) -> {
+            eq("glider", land.status().get("plan"));
+            eq(159L, land.status().get("computeMinutes"));
+            land.repos().rm("me/shop");
+            eq("repo rm me/shop --yes --json", argv(log));
+            eq(true, land.github(true).get("on"));
+            eq("github on --json", argv(log));
+            Land.VerifyOptions v = new Land.VerifyOptions();
+            v.protectedBranch = "main";
+            eq(true, land.verify("HEAD", "keys.json", v).get("ok"));
+            eq("verify HEAD --pubkey keys.json --protected main --json", argv(log));
         });
         test("a secret's value goes on stdin", (land, log) -> {
             land.secrets().set("STRIPE_KEY", "sk_test_1");
@@ -81,11 +89,9 @@ public final class LandTest {
         test("add and logs switches", (land, log) -> {
             Land.AddOptions o = new Land.AddOptions();
             o.dryRun = true;
-            o.test = List.of("pytest -q");
-            o.allowTestEdits = false;
-            o.cpus = 4;
+            o.plane = "pl1";
             thrown(LandException.StillRunning.class, () -> land.add(o));
-            eq("add --dry-run --test pytest -q --no-allow-test-edits --cpus 4 --json", argv(log));
+            eq("add --dry-run --plane pl1 --json", argv(log));
             thrown(LandException.Usage.class, () -> land.logs("users", "ls"));
             eq("logs users --run ls --json", argv(log));
         });
@@ -96,7 +102,7 @@ public final class LandTest {
             eq(List.of(1L, -2.5, 1000.0, true), ((List<Object>) m.get("b")).subList(0, 4));
             eq(null, ((List<Object>) m.get("b")).get(4));
         });
-        System.out.println(failed == 0 ? "8 passed" : failed + " failed");
+        System.out.println(failed == 0 ? "9 passed" : failed + " failed");
         System.exit(failed == 0 ? 0 : 1);
     }
 }

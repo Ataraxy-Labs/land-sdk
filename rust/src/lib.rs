@@ -65,16 +65,28 @@ pub fn error_for(code: i32, answer: Value) -> LandError {
 
 pub type Result<T = Value> = std::result::Result<T, LandError>;
 
-/// `land add`'s switches. A `None` leaves that switch out.
-#[derive(Debug, Clone, Default)]
+/// `land merge`'s switches: `result_tree` prints the proven tree instead of building a local commit, and `fresh` runs
+/// every test command, carrying none (a nightly run that catches flaky tests).
+#[derive(Default, Clone, Debug)]
+pub struct MergeOptions {
+    pub result_tree: bool,
+    pub fresh: bool,
+}
+
+/// `land add`'s switches. land sizes a check and bounds its time itself; a `.land/tests` line's `;; cpu=N` sizes that
+/// line.
+#[derive(Default, Clone, Debug)]
 pub struct AddOptions {
     pub dry_run: bool,
-    pub test: Vec<String>,
-    pub allow_test_edits: Option<bool>,
-    pub allow_low_guard: Option<bool>,
-    pub cpus: Option<u32>,
-    pub time_limit: Option<u32>,
     pub plane: Option<String>,
+}
+
+/// `land verify`'s optional checks.
+#[derive(Default, Clone, Debug)]
+pub struct VerifyOptions {
+    pub policy: Option<String>,
+    pub protected: Option<String>,
+    pub repo: Option<String>,
 }
 
 /// Runs the land CLI. `Land::default()` runs `land` on PATH in this process's working directory.
@@ -131,44 +143,25 @@ impl Land {
         Ok(answer)
     }
 
-    /// Merge branches onto a target on land and prove the result. Exit 1 (some refused) is `Kind::Refused`.
-    /// With `result_tree` it passes `--result tree`.
-    pub fn merge<S: AsRef<str>>(&self, branches: &[S], onto: &str, result_tree: bool) -> Result {
-        let mut a = vec!["merge"];
-        a.extend(branches.iter().map(AsRef::as_ref));
-        a.extend(["--onto", onto]);
-        if result_tree {
-            a.extend(["--result", "tree"]);
+    /// Merge branches onto a target on land and prove the result. Exit 1 (some refused) is [`LandError::Refused`].
+    pub fn merge<S: AsRef<str>>(&self, branches: &[S], onto: &str, o: &MergeOptions) -> Result {
+        let mut a = vec!["merge".to_string()];
+        a.extend(branches.iter().map(|b| b.as_ref().to_string()));
+        a.extend(["--onto".into(), onto.to_string()]);
+        if o.result_tree {
+            a.extend(["--result".into(), "tree".into()]);
         }
-        self.run(&a, "")
-    }
-
-    /// Run .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict.
-    pub fn local<S: AsRef<str>>(&self, names: &[S]) -> Result {
-        let mut a = vec!["merge", "--local"];
-        a.extend(names.iter().map(AsRef::as_ref));
+        if o.fresh {
+            a.push("--fresh".into());
+        }
         self.run(&a, "")
     }
 
     /// Connect this repository (or preview with `dry_run`).
     pub fn add(&self, o: &AddOptions) -> Result {
-        let mut a: Vec<String> = vec!["add".into()];
+        let mut a = vec!["add".to_string()];
         if o.dry_run {
             a.push("--dry-run".into());
-        }
-        for t in &o.test {
-            a.extend(["--test".into(), t.clone()]);
-        }
-        for (name, v) in [("allow-test-edits", o.allow_test_edits), ("allow-low-guard", o.allow_low_guard)] {
-            if let Some(on) = v {
-                a.push(format!("--{}{name}", if on { "" } else { "no-" }));
-            }
-        }
-        if let Some(n) = o.cpus {
-            a.extend(["--cpus".into(), n.to_string()]);
-        }
-        if let Some(n) = o.time_limit {
-            a.extend(["--time-limit".into(), n.to_string()]);
         }
         if let Some(p) = &o.plane {
             a.extend(["--plane".into(), p.clone()]);
@@ -176,6 +169,65 @@ impl Land {
         self.run(&a, "")
     }
 
+    /// Who this machine is signed in as, this month's usage, recent merges and a dashboard link.
+    pub fn status(&self) -> Result {
+        self.run(&["status"], "")
+    }
+
+    /// Check a commit's or tree's attestation offline against land's public keys (`pubkey`, a keys file).
+    pub fn verify(&self, reference: &str, pubkey: &str, o: &VerifyOptions) -> Result {
+        let mut a = vec!["verify".to_string(), reference.to_string(), "--pubkey".into(), pubkey.to_string()];
+        for (k, v) in [("--policy", &o.policy), ("--protected", &o.protected), ("--repo", &o.repo)] {
+            if let Some(v) = v {
+                a.extend([k.to_string(), v.clone()]);
+            }
+        }
+        self.run(&a, "")
+    }
+
+    /// Whether land checks this repository's GitHub pull requests itself; `Some(true)`/`Some(false)` turns it on or off
+    /// (the repository's owner only).
+    pub fn github(&self, on: Option<bool>) -> Result {
+        match on {
+            None => self.run(&["github"], ""),
+            Some(true) => self.run(&["github", "on"], ""),
+            Some(false) => self.run(&["github", "off"], ""),
+        }
+    }
+
+    /// What would make this repository's CI faster, measured by land on its recent merges.
+    pub fn advise(&self) -> Result {
+        self.run(&["advise"], "")
+    }
+
+    /// Tell land what it did wrong (no code, no secrets); land's answer comes back once.
+    pub fn report(&self, title: &str, body: Option<&str>, job: Option<&str>) -> Result {
+        let mut a = vec!["report".to_string(), "--title".into(), title.to_string()];
+        if let Some(b) = body {
+            a.extend(["--body".into(), b.to_string()]);
+        }
+        if let Some(j) = job {
+            a.extend(["--job".into(), j.to_string()]);
+        }
+        self.run(&a, "")
+    }
+
+    /// Your reports and land's replies.
+    pub fn reports(&self) -> Result {
+        self.run(&["report", "--list"], "")
+    }
+
+    /// The account's repositories.
+    pub fn repos(&self) -> Repos<'_> {
+        Repos { land: self }
+    }
+
+    /// The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`.
+    pub fn planes(&self) -> Planes<'_> {
+        Planes { land: self }
+    }
+
+    /// (This replaces the old `local`: land runs tests only in its own view.)
     /// The output of the tests the last merge refused (all, or the named one); with `run`, a command in that test's
     /// view on land's runner.
     pub fn logs(&self, name: Option<&str>, run: Option<&str>) -> Result {
@@ -190,6 +242,37 @@ impl Land {
     /// This repository's secrets. A value goes on stdin, never in an argument.
     pub fn secrets(&self) -> Secrets<'_> {
         Secrets { land: self }
+    }
+}
+
+pub struct Repos<'a> {
+    land: &'a Land,
+}
+
+impl Repos<'_> {
+    pub fn list(&self) -> Result {
+        self.land.run(&["repo", "list"], "")
+    }
+    /// Delete one from the account (kept: `land add` in it brings it back). Owner only, not a LAND_TOKEN.
+    pub fn rm(&self, name: &str) -> Result {
+        self.land.run(&["repo", "rm", name, "--yes"], "")
+    }
+}
+
+pub struct Planes<'a> {
+    land: &'a Land,
+}
+
+impl Planes<'_> {
+    pub fn list(&self) -> Result {
+        self.land.run(&["plane", "list"], "")
+    }
+    /// Remove a plane (and unregister its repositories), or with `repo` unregister one repository.
+    pub fn rm(&self, id: Option<&str>, repo: Option<&str>) -> Result {
+        match repo {
+            Some(r) => self.land.run(&["plane", "rm", "--repo", r], ""),
+            None => self.land.run(&["plane", "rm", id.unwrap_or("")], ""),
+        }
     }
 }
 

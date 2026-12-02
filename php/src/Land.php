@@ -54,10 +54,37 @@ final class Secrets
     public function rm(string $name): array { return $this->land->run(['secret', 'rm', $name]); }
 }
 
+/** The account's repositories. */
+final class Repos
+{
+    public function __construct(private readonly Land $land) {}
+
+    public function list(): array { return $this->land->run(['repo', 'list']); }
+
+    /** Delete one from the account (kept: `land add` in it brings it back). Owner only, not a LAND_TOKEN. */
+    public function rm(string $name): array { return $this->land->run(['repo', 'rm', $name, '--yes']); }
+}
+
+/** The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`. */
+final class Planes
+{
+    public function __construct(private readonly Land $land) {}
+
+    public function list(): array { return $this->land->run(['plane', 'list']); }
+
+    /** Remove a plane (and unregister its repositories), or with $repo unregister one repository. */
+    public function rm(?string $id = null, ?string $repo = null): array
+    {
+        return $this->land->run(['plane', 'rm', ...($repo !== null ? ['--repo', $repo] : [(string) $id])]);
+    }
+}
+
 /** Runs the land CLI. With no arguments it runs `land` on PATH in this process's working directory. */
 final class Land
 {
     public readonly Secrets $secrets;
+    public readonly Repos $repos;
+    public readonly Planes $planes;
 
     /** @param array<string,string> $env extra environment for the CLI, e.g. LAND_TOKEN */
     public function __construct(
@@ -66,6 +93,8 @@ final class Land
         private readonly array $env = [],
     ) {
         $this->secrets = new Secrets($this);
+        $this->repos = new Repos($this);
+        $this->planes = new Planes($this);
     }
 
     /** Run `land <args> --json` and return its JSON; a non-zero exit throws the typed exception. */
@@ -96,47 +125,72 @@ final class Land
         return $answer;
     }
 
-    /** Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedException. */
-    public function merge(array $branches, string $onto, bool $resultTree = false): array
+    /**
+     * Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedException.
+     * $fresh runs every test command, carrying none (a nightly run that catches flaky tests).
+     */
+    public function merge(array $branches, string $onto, bool $resultTree = false, bool $fresh = false): array
     {
-        return $this->run(['merge', ...$branches, '--onto', $onto, ...($resultTree ? ['--result', 'tree'] : [])]);
+        return $this->run(['merge', ...$branches, '--onto', $onto, ...($resultTree ? ['--result', 'tree'] : []),
+            ...($fresh ? ['--fresh'] : [])]);
     }
 
-    /** Run .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict. */
-    public function local(string ...$names): array
+    /**
+     * Connect this repository (or preview with dryRun). land sizes a check and bounds its time itself; a .land/tests
+     * line's `;; cpu=N` sizes that line.
+     */
+    public function add(bool $dryRun = false, ?string $plane = null): array
     {
-        return $this->run(['merge', '--local', ...$names]);
+        return $this->run(['add', ...($dryRun ? ['--dry-run'] : []), ...($plane !== null ? ['--plane', $plane] : [])]);
     }
 
-    /** Connect this repository (or preview with dryRun). A null leaves that switch out. */
-    public function add(bool $dryRun = false, array $test = [], ?bool $allowTestEdits = null, ?bool $allowLowGuard = null,
-        ?int $cpus = null, ?int $timeLimit = null, ?string $plane = null): array
+    /** Who this machine is signed in as, this month's usage, recent merges and a dashboard link. */
+    public function status(): array
     {
-        $a = ['add', ...($dryRun ? ['--dry-run'] : [])];
-        foreach ($test as $t) {
-            array_push($a, '--test', $t);
-        }
-        if ($allowTestEdits !== null) {
-            $a[] = $allowTestEdits ? '--allow-test-edits' : '--no-allow-test-edits';
-        }
-        if ($allowLowGuard !== null) {
-            $a[] = $allowLowGuard ? '--allow-low-guard' : '--no-allow-low-guard';
-        }
-        if ($cpus !== null) {
-            array_push($a, '--cpus', (string) $cpus);
-        }
-        if ($timeLimit !== null) {
-            array_push($a, '--time-limit', (string) $timeLimit);
-        }
-        if ($plane !== null) {
-            array_push($a, '--plane', $plane);
+        return $this->run(['status']);
+    }
+
+    /** Check a commit's or tree's attestation offline against land's public keys ($pubkey, a keys file). */
+    public function verify(string $ref, string $pubkey, ?string $policy = null, ?string $protected = null,
+        ?string $repo = null): array
+    {
+        $a = ['verify', $ref, '--pubkey', $pubkey];
+        foreach (['--policy' => $policy, '--protected' => $protected, '--repo' => $repo] as $k => $v) {
+            if ($v !== null) {
+                array_push($a, $k, $v);
+            }
         }
         return $this->run($a);
     }
 
+    /** Whether land checks this repository's GitHub pull requests itself; true/false turns it on or off (owner only). */
+    public function github(?bool $on = null): array
+    {
+        return $this->run(['github', ...($on === null ? [] : [$on ? 'on' : 'off'])]);
+    }
+
+    /** What would make this repository's CI faster, measured by land on its recent merges. */
+    public function advise(): array
+    {
+        return $this->run(['advise']);
+    }
+
+    /** Tell land what it did wrong (no code, no secrets); land's answer comes back once. */
+    public function report(string $title, ?string $body = null, ?string $job = null): array
+    {
+        return $this->run(['report', '--title', $title, ...($body !== null ? ['--body', $body] : []),
+            ...($job !== null ? ['--job', $job] : [])]);
+    }
+
+    /** Your reports and land's replies. */
+    public function reports(): array
+    {
+        return $this->run(['report', '--list']);
+    }
+
     /**
      * The output of the tests the last merge refused (all, or the named one); with $run, a command in that test's
-     * view on land's runner.
+     * view on land's runner, with your local changes (this replaces the old local()).
      */
     public function logs(?string $name = null, ?string $run = null): array
     {

@@ -1,6 +1,6 @@
 //! Runs the SDK against the fake `land` in fake, named as the executable.
 use std::path::PathBuf;
-use useland::{AddOptions, Kind, Land};
+use useland::{AddOptions, Kind, Land, MergeOptions, VerifyOptions};
 
 fn fake(name: &str) -> (Land, PathBuf) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -16,7 +16,7 @@ fn argv(log: &PathBuf) -> String {
 #[test]
 fn merge_returns_the_answer_and_passes_json() {
     let (land, log) = fake("merge");
-    let a = land.merge(&["sub/ok"], "main", false).unwrap();
+    let a = land.merge(&["sub/ok"], "main", &MergeOptions::default()).unwrap();
     assert_eq!(a["landed"][0], "sub/ok");
     assert_eq!(argv(&log), "merge sub/ok --onto main --json");
 }
@@ -24,7 +24,7 @@ fn merge_returns_the_answer_and_passes_json() {
 #[test]
 fn exit_1_is_refused_and_keeps_the_answer() {
     let (land, _) = fake("refused");
-    let e = land.merge(&["sub/bad"], "main", false).unwrap_err();
+    let e = land.merge(&["sub/bad"], "main", &MergeOptions::default()).unwrap_err();
     assert_eq!((e.kind, e.code), (Kind::Refused, 1));
     assert_eq!(e.answer["refused"].as_array().unwrap().len(), 1);
 }
@@ -47,11 +47,25 @@ fn exit_3_is_still_running() {
 }
 
 #[test]
-fn a_local_run_is_never_signed() {
-    let (land, _) = fake("local");
-    let a = land.local::<&str>(&[]).unwrap();
-    assert_eq!(a["signed"], false);
-    assert_eq!(a["tests"]["ran_units"][0]["name"], "spec");
+fn merge_fresh_and_add_flags() {
+    let (land, log) = fake("fresh");
+    land.merge(&["sub/ok"], "main", &MergeOptions { fresh: true, ..Default::default() }).unwrap();
+    assert_eq!(argv(&log), "merge sub/ok --onto main --fresh --json");
+    let _ = land.add(&AddOptions { dry_run: true, plane: Some("pl1".into()) });
+    assert_eq!(argv(&log), "add --dry-run --plane pl1 --json");
+}
+
+#[test]
+fn status_repos_github_verify() {
+    let (land, log) = fake("status");
+    assert_eq!(land.status().unwrap()["plan"], "glider");
+    land.repos().rm("me/shop").unwrap();
+    assert_eq!(argv(&log), "repo rm me/shop --yes --json");
+    assert_eq!(land.github(Some(true)).unwrap()["on"], true);
+    assert_eq!(argv(&log), "github on --json");
+    let v = land.verify("HEAD", "keys.json", &VerifyOptions { protected: Some("main".into()), ..Default::default() }).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(argv(&log), "verify HEAD --pubkey keys.json --protected main --json");
 }
 
 #[test]
@@ -65,9 +79,9 @@ fn a_secrets_value_goes_on_stdin() {
 #[test]
 fn add_and_logs_switches() {
     let (land, log) = fake("switches");
-    let o = AddOptions { dry_run: true, test: vec!["pytest -q".into()], allow_test_edits: Some(false), cpus: Some(4), ..Default::default() };
+    let o = AddOptions { dry_run: true, ..Default::default() };
     assert_eq!(land.add(&o).unwrap_err().kind, Kind::StillRunning);
-    assert_eq!(argv(&log), "add --dry-run --test pytest -q --no-allow-test-edits --cpus 4 --json");
+    assert_eq!(argv(&log), "add --dry-run --json");
     assert_eq!(land.logs(Some("users"), Some("ls")).unwrap_err().kind, Kind::Usage);
     assert_eq!(argv(&log), "logs users --run ls --json");
 }

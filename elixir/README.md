@@ -8,7 +8,7 @@ It is not published to Hex yet. Add it from the public repository.
 
 ```elixir
 # mix.exs
-{:useland, git: "https://github.com/Ataraxy-Labs/land-sdk", tag: "v0.1.0", sparse: "elixir"}
+{:useland, git: "https://github.com/Ataraxy-Labs/land-sdk", tag: "v0.2.0", sparse: "elixir"}
 ```
 
 ```elixir
@@ -19,7 +19,7 @@ case Useland.merge(land, ["sub/api", "sub/ledger"], "main") do
   {:error, %Useland.Error{kind: :refused} = e} -> IO.inspect({e.answer["refused"], e.fix})
 end
 
-Useland.local(land, ["spec"])                 # run .land/tests on this machine, unsigned and never a verdict
+Useland.status(land)                          # who you are, this month's usage, recent merges
 Useland.add(land, dry_run: true)              # what an add would send, and recipes to start from
 Useland.logs(land, "users")                   # the output of a refused test
 Useland.logs(land, "users", run: "ls -la")    # a command in that test's view on land's runner
@@ -31,7 +31,7 @@ fixes it), `docs` and the whole `answer`.
 
 | exit | `kind` | means |
 |---|---|---|
-| 1 | `:refused` | a branch was refused or a local test failed (the answer still holds what landed) |
+| 1 | `:refused` | a branch was refused (the answer still holds what landed) |
 | 2 | `:usage` | a usage or local error |
 | 3 | `:still_running` | land is still working, so make the same call again |
 | 4 | `:could_not_check` | land could not check, so make the same call again |

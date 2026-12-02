@@ -17,7 +17,7 @@ try {
   else throw e
 }
 
-await land.local(["spec"])          // run .land/tests on this machine, unsigned and never a verdict
+await land.status()                 // who you are, this month's usage, recent merges
 await land.add({ dryRun: true })    // what an add would send, and recipes to start from
 await land.logs("users")            // the output of a refused test
 await land.secrets.set("STRIPE_KEY", process.env.STRIPE_KEY!)
@@ -27,7 +27,7 @@ Every non-zero exit becomes an error with `code`, `fix` (the command that fixes 
 
 | exit | error | means |
 |---|---|---|
-| 1 | `RefusedError` | a branch was refused or a local test failed (`answer` still holds what landed) |
+| 1 | `RefusedError` | a branch was refused (`answer` still holds what landed) |
 | 2 | `UsageError` | a usage or local error |
 | 3 | `StillRunningError` | land is still working, so make the same call again |
 | 4 | `CouldNotCheckError` | land could not check, so make the same call again |
@@ -36,5 +36,5 @@ Tests run against a fake `land` in `fake` with `npm test` (Node 22.6 or newer). 
 Install the tarball from the release.
 
 ```sh
-npm install https://github.com/Ataraxy-Labs/land-sdk/releases/download/v0.1.0/useland-0.1.0.tgz
+npm install https://github.com/Ataraxy-Labs/land-sdk/releases/download/v0.2.0/useland-0.2.0.tgz
 ```

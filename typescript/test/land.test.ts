@@ -30,10 +30,24 @@ test("exit 3 is StillRunningError with the command to run again", async () => {
   await assert.rejects(land.add(), (e: unknown) => e instanceof StillRunningError && e.fix === "land add")
 })
 
-test("a local run is never signed", async () => {
-  const a = await land.local()
-  assert.equal(a.signed, false)
-  assert.equal(a.tests.ran_units?.[0].name, "spec")
+test("merge --fresh passes the flag", async () => {
+  await land.merge(["sub/ok"], "main", { fresh: true })
+  assert.equal(readFileSync(log, "utf8").trim(), "merge sub/ok --onto main --fresh --json")
+})
+
+test("add sends only the flags land still takes", async () => {
+  await assert.rejects(land.add({ dryRun: true, plane: "pl1" }), (e: unknown) => e instanceof StillRunningError)
+  assert.equal(readFileSync(log, "utf8").trim(), "add --dry-run --plane pl1 --json")
+})
+
+test("status, repos, github and verify", async () => {
+  assert.equal((await land.status()).plan, "glider")
+  await land.repos.rm("me/shop")
+  assert.equal(readFileSync(log, "utf8").trim(), "repo rm me/shop --yes --json")
+  assert.equal((await land.github(true)).on, true)
+  assert.equal(readFileSync(log, "utf8").trim(), "github on --json")
+  assert.equal((await land.verify("HEAD", "keys.json", { protected: "main" })).ok, true)
+  assert.equal(readFileSync(log, "utf8").trim(), "verify HEAD --pubkey keys.json --protected main --json")
 })
 
 test("a secret's value goes on stdin, not in the arguments", async () => {

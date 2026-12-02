@@ -43,11 +43,20 @@ await Test("exit 3 is still running", async (land, _) =>
     var e = await Throws<StillRunningException>(() => land.AddAsync());
     Eq("land add", e.Fix);
 });
-await Test("a local run is never signed", async (land, _) =>
+await Test("merge fresh", async (land, log) =>
 {
-    var a = await land.LocalAsync();
-    Eq(false, (bool)a["signed"]!);
-    Eq("spec", (string?)a["tests"]!["ran_units"]![0]!["name"]);
+    await land.MergeAsync(["sub/ok"], "main", fresh: true);
+    Eq("merge sub/ok --onto main --fresh --json", Argv(log));
+});
+await Test("status, repos, github and verify", async (land, log) =>
+{
+    Eq("glider", (string?)(await land.StatusAsync())["plan"]);
+    await land.Repos.RmAsync("me/shop");
+    Eq("repo rm me/shop --yes --json", Argv(log));
+    Eq(true, (bool)(await land.GitHubAsync(true))["on"]!);
+    Eq("github on --json", Argv(log));
+    Eq(true, (bool)(await land.VerifyAsync("HEAD", "keys.json", new VerifyOptions { Protected = "main" }))["ok"]!);
+    Eq("verify HEAD --pubkey keys.json --protected main --json", Argv(log));
 });
 await Test("a secret's value goes on stdin", async (land, log) =>
 {
@@ -57,11 +66,11 @@ await Test("a secret's value goes on stdin", async (land, log) =>
 });
 await Test("add and logs switches", async (land, log) =>
 {
-    await Throws<StillRunningException>(() => land.AddAsync(new AddOptions { DryRun = true, Test = ["pytest -q"], AllowTestEdits = false, Cpus = 4 }));
-    Eq("add --dry-run --test pytest -q --no-allow-test-edits --cpus 4 --json", Argv(log));
+    await Throws<StillRunningException>(() => land.AddAsync(new AddOptions { DryRun = true, Plane = "pl1" }));
+    Eq("add --dry-run --plane pl1 --json", Argv(log));
     await Throws<UsageException>(() => land.LogsAsync("users", run: "ls"));
     Eq("logs users --run ls --json", Argv(log));
 });
 
-Console.WriteLine(failed == 0 ? "7 passed" : $"{failed} failed");
+Console.WriteLine(failed == 0 ? "8 passed" : $"{failed} failed");
 return failed == 0 ? 0 : 1;

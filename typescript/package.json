@@ -1,6 +1,6 @@
 {
   "name": "useland",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Typed wrappers over the land CLI's --json output",
   "type": "module",
   "main": "dist/index.js",

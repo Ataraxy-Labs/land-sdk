@@ -22,7 +22,7 @@ func fake(t *testing.T) (*Land, func() string) {
 
 func TestMergeReturnsTheAnswerAndPassesJSON(t *testing.T) {
 	land, argv := fake(t)
-	a, err := land.Merge(ctx, []string{"sub/ok"}, "main", false)
+	a, err := land.Merge(ctx, []string{"sub/ok"}, "main", MergeOptions{})
 	if err != nil || len(a.Landed) != 1 || a.Landed[0] != "sub/ok" {
 		t.Fatal(a, err)
 	}
@@ -33,7 +33,7 @@ func TestMergeReturnsTheAnswerAndPassesJSON(t *testing.T) {
 
 func TestExit1IsRefusedAndKeepsTheAnswer(t *testing.T) {
 	land, _ := fake(t)
-	_, err := land.Merge(ctx, []string{"sub/bad"}, "main", false)
+	_, err := land.Merge(ctx, []string{"sub/bad"}, "main", MergeOptions{})
 	var r *RefusedError
 	if !errors.As(err, &r) || r.Code != 1 || len(r.Answer["refused"].([]any)) != 1 {
 		t.Fatal(err)
@@ -62,11 +62,31 @@ func TestExit3IsStillRunning(t *testing.T) {
 	}
 }
 
-func TestALocalRunIsNeverSigned(t *testing.T) {
-	land, _ := fake(t)
-	a, err := land.Local(ctx)
-	if err != nil || a.Signed || a.Tests.RanUnits[0].Name != "spec" {
-		t.Fatal(a, err)
+func TestMergeFreshAndAddFlags(t *testing.T) {
+	land, argv := fake(t)
+	if _, err := land.Merge(ctx, []string{"sub/ok"}, "main", MergeOptions{Fresh: true}); err != nil || argv() != "merge sub/ok --onto main --fresh --json" {
+		t.Fatal(argv(), err)
+	}
+	land.Add(ctx, AddOptions{DryRun: true, Plane: "pl1"})
+	if argv() != "add --dry-run --plane pl1 --json" {
+		t.Fatal(argv())
+	}
+}
+
+func TestStatusReposGitHubVerify(t *testing.T) {
+	land, argv := fake(t)
+	if s, err := land.Status(ctx); err != nil || s.Plan != "glider" {
+		t.Fatal(s, err)
+	}
+	if _, err := land.Repos().Rm(ctx, "me/shop"); err != nil || argv() != "repo rm me/shop --yes --json" {
+		t.Fatal(argv(), err)
+	}
+	on := true
+	if g, err := land.GitHub(ctx, &on); err != nil || g["on"] != true || argv() != "github on --json" {
+		t.Fatal(g, err)
+	}
+	if v, err := land.Verify(ctx, "HEAD", "keys.json", VerifyOptions{Protected: "main"}); err != nil || v["ok"] != true || argv() != "verify HEAD --pubkey keys.json --protected main --json" {
+		t.Fatal(v, argv(), err)
 	}
 }
 

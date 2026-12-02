@@ -7,8 +7,8 @@ in the environment). Install the `land` CLI first. No dependencies, Java 17 or n
 It is not published to Maven Central yet. Build it from the public repository.
 
 ```sh
-git clone --branch v0.1.0 https://github.com/Ataraxy-Labs/land-sdk
-cd land-sdk/java && mvn install    # then depend on dev.useland:useland:0.1.0
+git clone --branch v0.2.0 https://github.com/Ataraxy-Labs/land-sdk
+cd land-sdk/java && mvn install    # then depend on dev.useland:useland:0.2.0
 # or with no Maven: javac -d out $(find src/main -name '*.java') and put out on the classpath
 ```
 
@@ -25,7 +25,7 @@ try {
     System.out.println(e.answer.get("refused") + " " + e.fix);
 }
 
-land.local("spec");                            // run .land/tests on this machine, unsigned and never a verdict
+land.status();                                 // who you are, this month's usage, recent merges
 Land.AddOptions preview = new Land.AddOptions();
 preview.dryRun = true;
 land.add(preview);                             // what an add would send, and recipes to start from
@@ -39,7 +39,7 @@ Every non-zero exit throws an unchecked exception with `code`, `fix` (the comman
 
 | exit | exception | means |
 |---|---|---|
-| 1 | `LandException.Refused` | a branch was refused or a local test failed (the answer still holds what landed) |
+| 1 | `LandException.Refused` | a branch was refused (the answer still holds what landed) |
 | 2 | `LandException.Usage` | a usage or local error |
 | 3 | `LandException.StillRunning` | land is still working, so make the same call again |
 | 4 | `LandException.CouldNotCheck` | land could not check, so make the same call again |

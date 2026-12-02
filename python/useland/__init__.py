@@ -61,18 +61,6 @@ class MergeAnswer(TypedDict, total=False):
     tests: Tests
 
 
-class LocalAnswer(TypedDict, total=False):
-    """``land merge --local``: never a verdict. ``signed``, ``recorded`` and ``landed`` are always False."""
-
-    local: bool
-    signed: bool
-    recorded: bool
-    landed: bool
-    verdict: None
-    said: str
-    tests: Tests
-
-
 class AddAnswer(TypedDict, total=False):
     added: bool
     dry_run: bool
@@ -119,6 +107,42 @@ def error_for(code: int, answer: Dict[str, Any]) -> LandError:
     return cls(s("error") or f"land exited {code}", code, s("fix") or s("again"), s("docs"), answer)
 
 
+class StatusAnswer(TypedDict, total=False):
+    """``land status``: who this machine is signed in as, this month's usage, recent merges, a dashboard link."""
+
+    account: str
+    plan: str
+    computeMinutes: float
+    includedMinutes: int
+    dashboard: str
+
+
+class _Repos:
+    def __init__(self, land: "Land"):
+        self._land = land
+
+    def list(self) -> Dict[str, Any]:
+        """Each repository of the account: its name, landed and refused merges, last merge."""
+        return self._land.run(["repo", "list"])
+
+    def rm(self, name: str) -> Dict[str, Any]:
+        """Delete one from the account (kept: ``land add`` in it brings it back). Only the owner; not a LAND_TOKEN."""
+        return self._land.run(["repo", "rm", name, "--yes"])
+
+
+class _Planes:
+    def __init__(self, land: "Land"):
+        self._land = land
+
+    def list(self) -> Dict[str, Any]:
+        """The account's self-hosted data planes. Making one needs the owner's browser: run ``land plane create``."""
+        return self._land.run(["plane", "list"])
+
+    def rm(self, plane_id: Optional[str] = None, repo: Optional[str] = None) -> Dict[str, Any]:
+        """Remove a plane (and unregister its repositories), or with ``repo`` unregister one repository."""
+        return self._land.run(["plane", "rm", *(["--repo", repo] if repo else [plane_id or ""])])
+
+
 class _Secrets:
     def __init__(self, land: "Land"):
         self._land = land
@@ -142,6 +166,8 @@ class Land:
     def __init__(self, bin: str = "land", cwd: Optional[str] = None, env: Optional[Dict[str, str]] = None):
         self.bin, self.cwd, self.env = bin, cwd, env or {}
         self.secrets = _Secrets(self)
+        self.repos = _Repos(self)
+        self.planes = _Planes(self)
 
     def run(self, args: Sequence[str], stdin: str = "") -> Dict[str, Any]:
         """Run ``land <args> --json`` and return its JSON; a non-zero exit raises the typed error."""
@@ -156,33 +182,48 @@ class Land:
             raise error_for(p.returncode, answer)
         return answer
 
-    def merge(self, branches: Sequence[str], onto: str, result_tree: bool = False) -> MergeAnswer:
-        """Merge branches onto a target on land and prove the result. Exit 1 (some refused) raises RefusedError."""
-        return self.run(["merge", *branches, "--onto", onto, *(["--result", "tree"] if result_tree else [])])  # type: ignore[return-value]
+    def merge(self, branches: Sequence[str], onto: str, result_tree: bool = False, fresh: bool = False) -> MergeAnswer:
+        """Merge branches onto a target on land and prove the result. Exit 1 (some refused) raises RefusedError.
+        ``fresh`` runs every test command, carrying none (a nightly run that catches flaky tests)."""
+        return self.run(["merge", *branches, "--onto", onto, *(["--result", "tree"] if result_tree else []),
+                         *(["--fresh"] if fresh else [])])  # type: ignore[return-value]
 
-    def local(self, names: Sequence[str] = ()) -> LocalAnswer:
-        """Run .land/tests (all, or the named lines or tests) on this machine. Unsigned, never a verdict."""
-        return self.run(["merge", "--local", *names])  # type: ignore[return-value]
+    def add(self, dry_run: bool = False, plane: Optional[str] = None) -> AddAnswer:
+        """Connect this repository (or preview with dry_run). land sizes a check and bounds its time itself; a
+        ``.land/tests`` line's ``;; cpu=N`` sizes that line."""
+        return self.run(["add", *(["--dry-run"] if dry_run else []), *(["--plane", plane] if plane else [])])  # type: ignore[return-value]
 
-    def add(self, dry_run: bool = False, test: Sequence[str] = (), allow_test_edits: Optional[bool] = None,
-            allow_low_guard: Optional[bool] = None, cpus: Optional[int] = None, time_limit: Optional[int] = None,
-            plane: Optional[str] = None) -> AddAnswer:
-        """Connect this repository (or preview with dry_run)."""
-        a = ["add"] + (["--dry-run"] if dry_run else [])
-        for t in test:
-            a += ["--test", t]
-        if allow_test_edits is not None:
-            a.append("--allow-test-edits" if allow_test_edits else "--no-allow-test-edits")
-        if allow_low_guard is not None:
-            a.append("--allow-low-guard" if allow_low_guard else "--no-allow-low-guard")
-        if cpus is not None:
-            a += ["--cpus", str(cpus)]
-        if time_limit is not None:
-            a += ["--time-limit", str(time_limit)]
-        if plane:
-            a += ["--plane", plane]
-        return self.run(a)  # type: ignore[return-value]
+    def status(self) -> StatusAnswer:
+        """Who this machine is signed in as, this month's usage, recent merges and a dashboard link."""
+        return self.run(["status"])  # type: ignore[return-value]
 
     def logs(self, name: Optional[str] = None, run: Optional[str] = None) -> LogsAnswer:
-        """The output of the tests the last merge refused; with ``run``, a command in that test's view on land's runner."""
+        """The output of the tests the last merge refused; with ``run``, a command in that test's view on land's runner
+        (with your local changes). This replaces the old ``local()``: land runs tests only in its own view."""
         return self.run(["logs", *([name] if name else []), *(["--run", run] if run is not None else [])])  # type: ignore[return-value]
+
+    def verify(self, ref: str, pubkey: str, policy: Optional[str] = None, protected: Optional[str] = None,
+               repo: Optional[str] = None) -> Dict[str, Any]:
+        """Check a commit's or tree's attestation offline against land's public keys (``pubkey``, a keys file)."""
+        a = ["verify", ref, "--pubkey", pubkey]
+        for k, v in (("--policy", policy), ("--protected", protected), ("--repo", repo)):
+            if v:
+                a += [k, v]
+        return self.run(a)
+
+    def github(self, on: Optional[bool] = None) -> Dict[str, Any]:
+        """Whether land checks this repository's GitHub pull requests itself; ``on=True``/``False`` turns it on or off
+        (the repository's owner only)."""
+        return self.run(["github", *([] if on is None else ["on" if on else "off"])])
+
+    def advise(self) -> Dict[str, Any]:
+        """What would make this repository's CI faster, measured by land on its recent merges."""
+        return self.run(["advise"])
+
+    def report(self, title: str, body: Optional[str] = None, job: Optional[str] = None) -> Dict[str, Any]:
+        """Tell land what it did wrong (no code, no secrets); land's answer comes back once."""
+        return self.run(["report", "--title", title, *(["--body", body] if body else []), *(["--job", job] if job else [])])
+
+    def reports(self) -> Dict[str, Any]:
+        """Your reports and land's replies."""
+        return self.run(["report", "--list"])

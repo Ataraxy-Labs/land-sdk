@@ -9,7 +9,7 @@ It is not published to crates.io yet. Add it from the public repository.
 ```toml
 # Cargo.toml
 [dependencies]
-useland = { git = "https://github.com/Ataraxy-Labs/land-sdk", tag = "v0.1.0" }
+useland = { git = "https://github.com/Ataraxy-Labs/land-sdk", tag = "v0.2.0" }
 ```
 
 ```rust
@@ -17,13 +17,13 @@ use useland::{AddOptions, Kind, Land};
 
 let land = Land::new().cwd("/path/to/repo");
 
-match land.merge(&["sub/api", "sub/ledger"], "main", false) {
+match land.merge(&["sub/api", "sub/ledger"], "main", &useland::MergeOptions::default()) {
     Ok(answer) => println!("{}", answer["push"]), // the push command that moves main
     Err(e) if e.kind == Kind::Refused => println!("{} {:?}", e.answer["refused"], e.fix),
     Err(e) => return Err(e.into()),
 }
 
-land.local(&["spec"])?;                                          // run .land/tests on this machine, unsigned and never a verdict
+land.status()?;                                                  // who you are, this month's usage, recent merges
 land.add(&AddOptions { dry_run: true, ..Default::default() })?;  // what an add would send, and recipes to start from
 land.logs(Some("users"), None)?;                                 // the output of a refused test
 land.logs(Some("users"), Some("ls -la"))?;                       // a command in that test's view on land's runner
@@ -35,7 +35,7 @@ Every non-zero exit returns a `LandError` with `kind`, `code`, `fix` (the comman
 
 | exit | `kind` | means |
 |---|---|---|
-| 1 | `Kind::Refused` | a branch was refused or a local test failed (the answer still holds what landed) |
+| 1 | `Kind::Refused` | a branch was refused (the answer still holds what landed) |
 | 2 | `Kind::Usage` | a usage or local error |
 | 3 | `Kind::StillRunning` | land is still working, so make the same call again |
 | 4 | `Kind::CouldNotCheck` | land could not check, so make the same call again |

@@ -40,10 +40,19 @@ class LandTest < Minitest::Test
     assert_equal "land add", e.fix
   end
 
-  def test_a_local_run_is_never_signed
-    a = @land.local
-    refute a["signed"]
-    assert_equal "spec", a["tests"]["ran_units"][0]["name"]
+  def test_merge_fresh
+    @land.merge(["sub/ok"], onto: "main", fresh: true)
+    assert_equal "merge sub/ok --onto main --fresh --json", argv
+  end
+
+  def test_status_repos_github_verify
+    assert_equal "glider", @land.status["plan"]
+    @land.repos.rm("me/shop")
+    assert_equal "repo rm me/shop --yes --json", argv
+    assert_equal true, @land.github(on: true)["on"]
+    assert_equal "github on --json", argv
+    assert_equal true, @land.verify("HEAD", pubkey: "keys.json", protected: "main")["ok"]
+    assert_equal "verify HEAD --pubkey keys.json --protected main --json", argv
   end
 
   def test_a_secrets_value_goes_on_stdin
@@ -53,8 +62,8 @@ class LandTest < Minitest::Test
   end
 
   def test_add_and_logs_switches
-    assert_raises(Useland::StillRunningError) { @land.add(dry_run: true, test: ["pytest -q"], allow_test_edits: false, cpus: 4) }
-    assert_equal "add --dry-run --test pytest -q --no-allow-test-edits --cpus 4 --json", argv
+    assert_raises(Useland::StillRunningError) { @land.add(dry_run: true, plane: "pl1") }
+    assert_equal "add --dry-run --plane pl1 --json", argv
     assert_raises(Useland::UsageError) { @land.logs("users", run: "ls") }
     assert_equal "logs users --run ls --json", argv
   end

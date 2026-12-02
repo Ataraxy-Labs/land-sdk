@@ -13,7 +13,7 @@ import useland "github.com/Ataraxy-Labs/land-sdk/go"
 
 land := &useland.Land{Cwd: "/path/to/repo"}
 
-answer, err := land.Merge(ctx, []string{"sub/api", "sub/ledger"}, "main", false)
+answer, err := land.Merge(ctx, []string{"sub/api", "sub/ledger"}, "main", useland.MergeOptions{})
 var refused *useland.RefusedError
 if errors.As(err, &refused) {
 	fmt.Println(refused.Answer["refused"], refused.Fix)
@@ -21,7 +21,7 @@ if errors.As(err, &refused) {
 	fmt.Println(answer.Push) // the push command that moves main
 }
 
-land.Local(ctx, "spec")                           // run .land/tests on this machine, unsigned and never a verdict
+land.Status(ctx)                                  // who you are, this month's usage, recent merges
 land.Add(ctx, useland.AddOptions{DryRun: true})   // what an add would send, and recipes to start from
 land.Logs(ctx, "users", nil)                      // the output of a refused test
 land.Secrets().Set(ctx, "STRIPE_KEY", os.Getenv("STRIPE_KEY"))
@@ -32,7 +32,7 @@ Each typed error wraps a `*LandError`, so `errors.As(err, &le)` with `var le *us
 
 | exit | error | means |
 |---|---|---|
-| 1 | `*RefusedError` | a branch was refused or a local test failed (`Answer` still holds what landed) |
+| 1 | `*RefusedError` | a branch was refused (`Answer` still holds what landed) |
 | 2 | `*UsageError` | a usage or local error |
 | 3 | `*StillRunningError` | land is still working, so make the same call again |
 | 4 | `*CouldNotCheckError` | land could not check, so make the same call again |
