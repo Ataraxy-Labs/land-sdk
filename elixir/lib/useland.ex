@@ -11,7 +11,7 @@ defmodule Useland do
     @moduledoc """
     A non-zero exit of the CLI. `answer` is the whole JSON object it printed, and `kind` names the exit:
 
-      * `:refused` (exit 1) some branch was refused, a local test failed, or an add was refused
+      * `:refused` (exit 1) a branch was refused, a check failed, or an add was refused
       * `:usage` (exit 2) a usage or local error, and `fix` is the command that fixes it
       * `:still_running` (exit 3) land is still working, so make the same call again
       * `:could_not_check` (exit 4) land could not check, so make the same call again
@@ -51,7 +51,9 @@ defmodule Useland do
     script =
       ~s(n=$0; err=$1; shift; if [ "$n" = 0 ]; then "$@" </dev/null 2>"$err"; else head -c "$n" | "$@" 2>"$err"; fi)
 
-    argv = ["-c", script, Integer.to_string(byte_size(stdin)), err, land.bin | args] ++ ["--json"]
+    # the words after -- belong to the command it names, so --json goes before it
+    {ours, theirs} = Enum.split_while(args, &(&1 != "--"))
+    argv = ["-c", script, Integer.to_string(byte_size(stdin)), err, land.bin | ours] ++ ["--json" | theirs]
     env = for {k, v} <- land.env, do: {String.to_charlist(k), String.to_charlist(v)}
     opts = [:binary, :exit_status, :hide, args: argv, env: env] ++ if(land.cwd, do: [cd: land.cwd], else: [])
     port = Port.open({:spawn_executable, System.find_executable("sh")}, opts)
@@ -78,7 +80,9 @@ defmodule Useland do
           end
       end
 
-    if code == 0, do: {:ok, answer}, else: {:error, error_for(code, answer)}
+    # a command run in a held job exits with its own code, which is an answer and not an error of land's
+    ran = List.first(args) == "shell" and is_map_key(answer, "exit")
+    if code == 0 or ran, do: {:ok, answer}, else: {:error, error_for(code, answer)}
   end
 
   defp collect(port, acc) do
@@ -89,32 +93,38 @@ defmodule Useland do
   end
 
   @doc """
-  Merge branches onto a target on land and prove the result. Exit 1 (some refused) is an error of kind `:refused`.
-  Options: `result_tree: true` passes `--result tree`; `fresh: true` runs every test command, carrying none (a nightly
-  run that catches flaky tests).
+  Merge branches onto a target on land and prove the result. Exit 1 (some refused) is an error of kind `:refused`. Run
+  `answer["local"]["push"]` to move the target.
   """
-  def merge(land, branches, onto, opts \\ []) do
+  def merge(land, branches, onto), do: run(land, ["merge" | branches] ++ ["--onto", onto])
+
+  @doc """
+  Test the working tree on land, uncommitted edits included: every test, or only the named units. Moves no branch. A
+  failing test is an error of kind `:refused`. Options are `:onto` (check against that branch) and `restore: true` (also
+  write the output of each passing `keep` line into the working tree).
+  """
+  def check(land, units \\ [], opts \\ []) do
     run(
       land,
-      ["merge" | branches] ++
-        ["--onto", onto] ++
-        if(opts[:result_tree], do: ["--result", "tree"], else: []) ++
-        if(opts[:fresh], do: ["--fresh"], else: [])
+      ["check" | units] ++
+        if(opts[:onto], do: ["--onto", opts[:onto]], else: []) ++
+        if(opts[:restore], do: ["--restore"], else: [])
     )
   end
 
   @doc """
-  Connect this repository (or preview with `dry_run: true`). Options are `:dry_run` and `:plane`. land sizes a check and
-  bounds its time itself; a `.land/tests` line's `;; cpu=N` sizes that line.
+  Build on land's Linux and copy the result into this checkout. Options are `:unit` (a `keep` line of `.land/tests`, by
+  name) and `:bin` (a Rust binary).
   """
-  def add(land, opts \\ []) do
-    run(
-      land,
-      ["add"] ++
-        if(opts[:dry_run], do: ["--dry-run"], else: []) ++
-        if(opts[:plane], do: ["--plane", opts[:plane]], else: [])
-    )
+  def build(land, opts \\ []) do
+    run(land, ["build"] ++ if(opts[:unit], do: [opts[:unit]], else: []) ++ if(opts[:bin], do: ["--bin", opts[:bin]], else: []))
   end
+
+  @doc "Stop a check, merge or add that is still running (`job` in the answer of a `:still_running` error)."
+  def cancel(land, job), do: run(land, ["cancel", job])
+
+  @doc "Connect this repository, once."
+  def add(land), do: run(land, ["add"])
 
   @doc "Who this machine is signed in as, this month's usage, recent merges and a dashboard link."
   def status(land), do: run(land, ["status"])
@@ -127,6 +137,9 @@ defmodule Useland do
     extra = Enum.flat_map([policy: "--policy", protected: "--protected", repo: "--repo"], fn {k, f} -> if opts[k], do: [f, opts[k]], else: [] end)
     run(land, ["verify", ref, "--pubkey", pubkey] ++ extra)
   end
+
+  @doc "The policy hash `verify` can pin, from the .land files committed at `ref`. Offline, no keys needed."
+  def print_policy(land, ref), do: run(land, ["verify", ref, "--print-policy"])
 
   @doc "Whether land checks this repository's GitHub pull requests itself; `on: true`/`false` turns it on or off."
   def github(land, opts \\ []) do
@@ -149,12 +162,10 @@ defmodule Useland do
   def reports(land), do: run(land, ["report", "--list"])
 
   @doc """
-  The output of the tests the last merge refused (all, or the named one). With `run: "cmd"` it runs a command in that
-  test's view on land's runner, with your local changes (this replaces the old `local`).
+  The whole output of each test that failed in the last check, merge or add on this machine, or of the named one. To run
+  one again with your local changes, use `check/3` with its name.
   """
-  def logs(land, name \\ nil, opts \\ []) do
-    run(land, ["logs"] ++ if(name, do: [name], else: []) ++ if(opts[:run], do: ["--run", opts[:run]], else: []))
-  end
+  def logs(land, name \\ nil), do: run(land, ["logs"] ++ if(name, do: [name], else: []))
 
   defmodule Repos do
     @moduledoc "The account's repositories."
@@ -163,13 +174,33 @@ defmodule Useland do
     def rm(land, name), do: Useland.run(land, ["repo", "rm", name, "--yes"])
   end
 
-  defmodule Planes do
-    @moduledoc "The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`."
-    def list(land), do: Useland.run(land, ["plane", "list"])
-    @doc "Remove a plane (and unregister its repositories), or with `repo:` unregister one repository."
-    def rm(land, id \\ nil, opts \\ []) do
-      Useland.run(land, ["plane", "rm"] ++ if(opts[:repo], do: ["--repo", opts[:repo]], else: [to_string(id)]))
+  defmodule Runners do
+    @moduledoc "Your own machines that run this repository's tests."
+    def list(land), do: Useland.run(land, ["runner", "list"])
+
+    @doc """
+    Connect this machine, or the one ssh calls `host`. With `label:` it takes only the lines of `.land/tests` that say
+    `;; on=LABEL`.
+    """
+    def add(land, host \\ nil, opts \\ []) do
+      Useland.run(land, ["runner", "add"] ++ if(host, do: [host], else: []) ++ label(opts))
     end
+
+    @doc "The command to paste on a machine instead. It holds the machine's token, so treat it as a secret."
+    def command(land, opts \\ []), do: Useland.run(land, ["runner", "add", "--print"] ++ label(opts))
+    @doc "By name or id: it gets no more work."
+    def rm(land, name), do: Useland.run(land, ["runner", "rm", name])
+    defp label(opts), do: if(opts[:label], do: ["--label", opts[:label]], else: [])
+  end
+
+  defmodule Shell do
+    @moduledoc "Failed `runs-on: land` jobs that are still held, so you can look inside. Off until an admin turns it on."
+    def list(land), do: Useland.run(land, ["shell"])
+    def enable(land, on), do: Useland.run(land, ["shell", if(on, do: "on", else: "off")])
+    @doc "Run one shell line in a held job. `exit` and `output` are in the answer; a non-zero exit is still `:ok`."
+    def run(land, job, command), do: Useland.run(land, ["shell", to_string(job), "--", command])
+    @doc "Let the machine go now."
+    def stop(land, job), do: Useland.run(land, ["shell", to_string(job), "--end"])
   end
 
   defmodule Secrets do
@@ -177,6 +208,8 @@ defmodule Useland do
 
     @doc "Store one secret."
     def set(land, name, value), do: Useland.run(land, ["secret", "set", name], value)
+    @doc "No stored value: a fresh token for every job, such as `oidc:sts.amazonaws.com`."
+    def set_from(land, name, source), do: Useland.run(land, ["secret", "set", name, "--from", source])
     @doc "Store every NAME=value line of a .env text."
     def set_many(land, dotenv), do: Useland.run(land, ["secret", "set"], dotenv)
     def list(land), do: Useland.run(land, ["secret", "list"])

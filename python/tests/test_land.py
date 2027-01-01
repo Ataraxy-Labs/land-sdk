@@ -22,40 +22,58 @@ class LandTest(unittest.TestCase):
     land = Land()
 
     def test_merge_returns_the_answer_and_passes_json(self):
-        self.assertEqual(self.land.merge(["sub/ok"], "main")["landed"], ["sub/ok"])
+        answer = self.land.merge(["sub/ok"], "main")
+        self.assertEqual(answer["landed"], ["sub/ok"])
+        self.assertEqual(answer["local"]["push"], "git push --atomic origin abc:refs/heads/main refs/land/attestations")
         self.assertEqual(argv(), "merge sub/ok --onto main --json")
 
     def test_exit_1_is_refused_and_keeps_the_answer(self):
         with self.assertRaises(RefusedError) as e:
             self.land.merge(["sub/bad"], "main")
-        self.assertEqual(e.exception.answer["refused"][0]["branch"], "sub/bad")
+        self.assertEqual(e.exception.answer["refused"][0]["who"], "sub/bad")
 
     def test_exit_2_carries_fix_and_docs(self):
         with self.assertRaises(UsageError) as e:
             self.land.logs("users")
-        self.assertEqual(e.exception.fix, "land merge <branch>... --onto main")
-        self.assertEqual(e.exception.docs, "https://docs.useland.dev/errors#exit-2")
+        self.assertEqual(e.exception.fix, "land check")
+        self.assertEqual(e.exception.docs, "https://useland.dev/docs/errors#exit-2")
 
     def test_exit_3_is_still_running(self):
         with self.assertRaises(StillRunningError) as e:
             self.land.add()
         self.assertEqual(e.exception.fix, "land add")
 
-    def test_merge_fresh_passes_the_flag(self):
-        self.land.merge(["sub/ok"], "main", fresh=True)
-        self.assertEqual(argv(), "merge sub/ok --onto main --fresh --json")
+    def test_check_build_and_cancel(self):
+        self.assertIs(self.land.check(["users"], onto="main", restore=True)["ok"], True)
+        self.assertEqual(argv(), "check users --onto main --restore --json")
+        with self.assertRaises(RefusedError) as e:
+            self.land.check(["broken"])
+        self.assertEqual(e.exception.answer["failing"][0]["test"], "broken")
+        self.land.build("web")
+        self.assertEqual(argv(), "build web --json")
+        self.assertIs(self.land.cancel("j1")["cancelled"], True)
+        self.assertEqual(argv(), "cancel j1 --json")
 
-    def test_add_sends_only_flags_land_still_takes(self):
-        with self.assertRaises(StillRunningError):
-            self.land.add(dry_run=True, plane="pl1")
-        self.assertEqual(argv(), "add --dry-run --plane pl1 --json")
+    def test_shell_puts_json_before_the_command_and_its_exit_is_an_answer(self):
+        self.assertEqual(self.land.shell.list()["held"][0]["job"], 12)
+        self.assertEqual(self.land.shell.run(12, "false"), {"exit": 1, "output": "no\n"})
+        self.assertEqual(argv(), "shell 12 --json -- false")
+        self.land.shell.end(12)
+        self.assertEqual(argv(), "shell 12 --end --json")
+
+    def test_runners(self):
+        self.assertEqual(len(self.land.runners.list()["runners"]), 1)
+        self.land.runners.add("box", label="gpu")
+        self.assertEqual(argv(), "runner add box --label gpu --json")
+        self.land.runners.rm("box")
+        self.assertEqual(argv(), "runner rm box --json")
 
     def test_status_repos_github_verify(self):
-        self.assertEqual(self.land.status()["plan"], "glider")
-        self.assertEqual(self.land.repos.list()["repos"][0]["name"], "me/shop")
+        self.assertEqual(self.land.status()["owner"], "me")
+        self.assertEqual(self.land.repos.list()["repos"][0]["repo"], "me/shop")
         self.land.repos.rm("me/shop")
         self.assertEqual(argv(), "repo rm me/shop --yes --json")
-        self.assertIs(self.land.github(on=True)["on"], True)
+        self.assertIs(self.land.github(on=True)["check"], True)
         self.assertEqual(argv(), "github on --json")
         self.assertIs(self.land.verify("HEAD", "keys.json", protected="main")["ok"], True)
         self.assertEqual(argv(), "verify HEAD --pubkey keys.json --protected main --json")
@@ -64,6 +82,8 @@ class LandTest(unittest.TestCase):
         self.land.secrets.set("STRIPE_KEY", "sk_test_1")
         self.assertEqual(argv(), "secret set STRIPE_KEY --json")
         self.assertEqual(pathlib.Path(LOG + ".stdin").read_text(), "sk_test_1")
+        self.land.secrets.set_from("AWS_TOKEN", "oidc:sts.amazonaws.com")
+        self.assertEqual(argv(), "secret set AWS_TOKEN --from oidc:sts.amazonaws.com --json")
 
 
 if __name__ == "__main__":

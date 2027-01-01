@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 /// Which exit the CLI made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// exit 1: some branch was refused, a local test failed, or an add was refused. `answer` still holds what landed.
+    /// exit 1: a branch was refused, a check failed, or an add was refused. `answer` still holds what landed.
     Refused,
     /// exit 2: a usage or local error; `fix` is the command that fixes it.
     Usage,
@@ -65,20 +65,12 @@ pub fn error_for(code: i32, answer: Value) -> LandError {
 
 pub type Result<T = Value> = std::result::Result<T, LandError>;
 
-/// `land merge`'s switches: `result_tree` prints the proven tree instead of building a local commit, and `fresh` runs
-/// every test command, carrying none (a nightly run that catches flaky tests).
+/// `land check`'s switches: `onto` checks against that branch, and `restore` also writes the output of each passing
+/// `keep` line into the working tree.
 #[derive(Default, Clone, Debug)]
-pub struct MergeOptions {
-    pub result_tree: bool,
-    pub fresh: bool,
-}
-
-/// `land add`'s switches. land sizes a check and bounds its time itself; a `.land/tests` line's `;; cpu=N` sizes that
-/// line.
-#[derive(Default, Clone, Debug)]
-pub struct AddOptions {
-    pub dry_run: bool,
-    pub plane: Option<String>,
+pub struct CheckOptions {
+    pub onto: Option<String>,
+    pub restore: bool,
 }
 
 /// `land verify`'s optional checks.
@@ -119,7 +111,9 @@ impl Land {
     pub fn run<S: AsRef<str>>(&self, args: &[S], stdin: &str) -> Result {
         let failed = |e: std::io::Error| error_for(-1, json!({ "error": format!("land did not start: {e}") }));
         let mut cmd = Command::new(self.bin.clone().unwrap_or_else(|| "land".into()));
-        cmd.args(args.iter().map(AsRef::as_ref)).arg("--json").envs(&self.env);
+        // the words after -- belong to the command it names, so --json goes before it
+        let at = args.iter().position(|a| a.as_ref() == "--").unwrap_or(args.len());
+        cmd.args(args[..at].iter().map(AsRef::as_ref)).arg("--json").args(args[at..].iter().map(AsRef::as_ref)).envs(&self.env);
         if let Some(dir) = &self.cwd {
             cmd.current_dir(dir);
         }
@@ -137,36 +131,56 @@ impl Land {
                 json!({ "error": format!("land printed no JSON (exit {code}): {tail}") })
             }),
         };
-        if code != 0 {
+        // a command run in a held job exits with its own code, which is an answer and not an error of land's
+        let ran = args.first().is_some_and(|a| a.as_ref() == "shell") && answer.get("exit").is_some();
+        if code != 0 && !ran {
             return Err(error_for(code, answer));
         }
         Ok(answer)
     }
 
-    /// Merge branches onto a target on land and prove the result. Exit 1 (some refused) is [`LandError::Refused`].
-    pub fn merge<S: AsRef<str>>(&self, branches: &[S], onto: &str, o: &MergeOptions) -> Result {
-        let mut a = vec!["merge".to_string()];
-        a.extend(branches.iter().map(|b| b.as_ref().to_string()));
-        a.extend(["--onto".into(), onto.to_string()]);
-        if o.result_tree {
-            a.extend(["--result".into(), "tree".into()]);
+    /// Merge branches onto a target on land and prove the result. Exit 1 (some refused) is [`Kind::Refused`]. Run
+    /// `answer["local"]["push"]` to move the target.
+    pub fn merge<S: AsRef<str>>(&self, branches: &[S], onto: &str) -> Result {
+        let mut a = vec!["merge"];
+        a.extend(branches.iter().map(AsRef::as_ref));
+        a.extend(["--onto", onto]);
+        self.run(&a, "")
+    }
+
+    /// Test the working tree on land, uncommitted edits included: every test, or only the named units. Moves no
+    /// branch. A failing test is [`Kind::Refused`].
+    pub fn check(&self, units: &[&str], o: &CheckOptions) -> Result {
+        let mut a = vec!["check"];
+        a.extend(units);
+        if let Some(onto) = &o.onto {
+            a.extend(["--onto", onto]);
         }
-        if o.fresh {
-            a.push("--fresh".into());
+        if o.restore {
+            a.push("--restore");
         }
         self.run(&a, "")
     }
 
-    /// Connect this repository (or preview with `dry_run`).
-    pub fn add(&self, o: &AddOptions) -> Result {
-        let mut a = vec!["add".to_string()];
-        if o.dry_run {
-            a.push("--dry-run".into());
-        }
-        if let Some(p) = &o.plane {
-            a.extend(["--plane".into(), p.clone()]);
+    /// Build on land's Linux and copy the result into this checkout: a `keep` line of `.land/tests` by name (`unit`),
+    /// or a Rust binary (`bin`).
+    pub fn build(&self, unit: Option<&str>, bin: Option<&str>) -> Result {
+        let mut a = vec!["build"];
+        a.extend(unit);
+        if let Some(b) = bin {
+            a.extend(["--bin", b]);
         }
         self.run(&a, "")
+    }
+
+    /// Stop a check, merge or add that is still running (`job` in a [`Kind::StillRunning`] answer).
+    pub fn cancel(&self, job: &str) -> Result {
+        self.run(&["cancel", job], "")
+    }
+
+    /// Connect this repository, once.
+    pub fn add(&self) -> Result {
+        self.run(&["add"], "")
     }
 
     /// Who this machine is signed in as, this month's usage, recent merges and a dashboard link.
@@ -183,6 +197,11 @@ impl Land {
             }
         }
         self.run(&a, "")
+    }
+
+    /// The policy hash `verify` can pin, from the .land files committed at `reference`. Offline, no keys needed.
+    pub fn print_policy(&self, reference: &str) -> Result {
+        self.run(&["verify", reference, "--print-policy"], "")
     }
 
     /// Whether land checks this repository's GitHub pull requests itself; `Some(true)`/`Some(false)` turns it on or off
@@ -222,20 +241,21 @@ impl Land {
         Repos { land: self }
     }
 
-    /// The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`.
-    pub fn planes(&self) -> Planes<'_> {
-        Planes { land: self }
+    /// Your own machines that run this repository's tests.
+    pub fn runners(&self) -> Runners<'_> {
+        Runners { land: self }
     }
 
-    /// (This replaces the old `local`: land runs tests only in its own view.)
-    /// The output of the tests the last merge refused (all, or the named one); with `run`, a command in that test's
-    /// view on land's runner.
-    pub fn logs(&self, name: Option<&str>, run: Option<&str>) -> Result {
+    /// Failed `runs-on: land` jobs that are still held, so you can look inside. Off until an admin turns it on.
+    pub fn shell(&self) -> Shell<'_> {
+        Shell { land: self }
+    }
+
+    /// The whole output of each test that failed in the last check, merge or add on this machine, or of the named one.
+    /// To run one again with your local changes, use [`Land::check`] with its name.
+    pub fn logs(&self, name: Option<&str>) -> Result {
         let mut a = vec!["logs"];
         a.extend(name);
-        if let Some(cmd) = run {
-            a.extend(["--run", cmd]);
-        }
         self.run(&a, "")
     }
 
@@ -259,20 +279,56 @@ impl Repos<'_> {
     }
 }
 
-pub struct Planes<'a> {
+pub struct Runners<'a> {
     land: &'a Land,
 }
 
-impl Planes<'_> {
+impl Runners<'_> {
     pub fn list(&self) -> Result {
-        self.land.run(&["plane", "list"], "")
+        self.land.run(&["runner", "list"], "")
     }
-    /// Remove a plane (and unregister its repositories), or with `repo` unregister one repository.
-    pub fn rm(&self, id: Option<&str>, repo: Option<&str>) -> Result {
-        match repo {
-            Some(r) => self.land.run(&["plane", "rm", "--repo", r], ""),
-            None => self.land.run(&["plane", "rm", id.unwrap_or("")], ""),
+    /// Connect this machine, or the one ssh calls `host`. With a label it takes only the lines of `.land/tests` that
+    /// say `;; on=LABEL`.
+    pub fn add(&self, host: Option<&str>, label: Option<&str>) -> Result {
+        let mut a = vec!["runner", "add"];
+        a.extend(host);
+        if let Some(l) = label {
+            a.extend(["--label", l]);
         }
+        self.land.run(&a, "")
+    }
+    /// The command to paste on a machine instead. It holds the machine's token, so treat it as a secret.
+    pub fn command(&self, label: Option<&str>) -> Result {
+        let mut a = vec!["runner", "add", "--print"];
+        if let Some(l) = label {
+            a.extend(["--label", l]);
+        }
+        self.land.run(&a, "")
+    }
+    /// By name or id: it gets no more work.
+    pub fn rm(&self, name: &str) -> Result {
+        self.land.run(&["runner", "rm", name], "")
+    }
+}
+
+pub struct Shell<'a> {
+    land: &'a Land,
+}
+
+impl Shell<'_> {
+    pub fn list(&self) -> Result {
+        self.land.run(&["shell"], "")
+    }
+    pub fn enable(&self, on: bool) -> Result {
+        self.land.run(&["shell", if on { "on" } else { "off" }], "")
+    }
+    /// Run one shell line in a held job. `exit` and `output` are in the answer; a non-zero exit is not an error.
+    pub fn run(&self, job: &str, command: &str) -> Result {
+        self.land.run(&["shell", job, "--", command], "")
+    }
+    /// Let the machine go now.
+    pub fn end(&self, job: &str) -> Result {
+        self.land.run(&["shell", job, "--end"], "")
     }
 }
 
@@ -284,6 +340,10 @@ impl Secrets<'_> {
     /// Store one secret.
     pub fn set(&self, name: &str, value: &str) -> Result {
         self.land.run(&["secret", "set", name], value)
+    }
+    /// No stored value: a fresh token for every job, such as `oidc:sts.amazonaws.com`.
+    pub fn set_from(&self, name: &str, source: &str) -> Result {
+        self.land.run(&["secret", "set", name, "--from", source], "")
     }
     /// Store every NAME=value line of a .env text.
     pub fn set_many(&self, dotenv: &str) -> Result {

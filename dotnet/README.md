@@ -7,7 +7,7 @@ in the environment). Install the `land` CLI first. No dependencies beyond `Syste
 It is not published to NuGet yet. Reference the project from a clone of the public repository.
 
 ```sh
-git clone --branch v0.2.0 https://github.com/Ataraxy-Labs/land-sdk
+git clone --branch v0.3.0 https://github.com/Ataraxy-Labs/land-sdk
 dotnet add reference land-sdk/dotnet/Useland/Useland.csproj
 ```
 
@@ -19,17 +19,18 @@ var land = new Land(cwd: "/path/to/repo");
 try
 {
     var answer = await land.MergeAsync(["sub/api", "sub/ledger"], onto: "main");
-    Console.WriteLine(answer["push"]); // the push command that moves main
+    Console.WriteLine(answer["local"]!["push"]); // the push command that moves main
 }
 catch (RefusedException e)
 {
     Console.WriteLine($"{e.Answer["refused"]} {e.Fix}");
 }
 
-await land.LocalAsync(["spec"]);                         // run .land/tests on this machine, unsigned and never a verdict
-await land.AddAsync(new AddOptions { DryRun = true });   // what an add would send, and recipes to start from
-await land.LogsAsync("users");                           // the output of a refused test
-await land.LogsAsync("users", run: "ls -la");            // a command in that test's view on land's runner
+await land.StatusAsync();                                // who you are, this month's usage, recent merges
+await land.CheckAsync(["users"]);                        // test your uncommitted changes on land
+await land.BuildAsync("web");                            // build on land's Linux and copy the result here
+await land.LogsAsync("users");                           // the output of a failed test
+await land.Runners.ListAsync();                          // your own machines
 await land.Secrets.SetAsync("STRIPE_KEY", Environment.GetEnvironmentVariable("STRIPE_KEY")!);
 ```
 
@@ -38,7 +39,7 @@ Each one extends `LandException`, so catching that catches them all.
 
 | exit | exception | means |
 |---|---|---|
-| 1 | `RefusedException` | a branch was refused (the answer still holds what landed) |
+| 1 | `RefusedException` | a branch was refused (the answer still holds what landed), or a check failed |
 | 2 | `UsageException` | a usage or local error |
 | 3 | `StillRunningException` | land is still working, so make the same call again |
 | 4 | `CouldNotCheckException` | land could not check, so make the same call again |

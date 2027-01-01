@@ -39,7 +39,9 @@ function test(string $name, callable $body): void
 $argv_of = fn (string $log): string => trim(file_get_contents($log));
 
 test('merge returns the answer and passes --json', function (Land $land, string $log) use ($argv_of) {
-    eq(['sub/ok'], $land->merge(['sub/ok'], onto: 'main')['landed']);
+    $a = $land->merge(['sub/ok'], onto: 'main');
+    eq(['sub/ok'], $a['landed']);
+    eq('git push --atomic origin abc:refs/heads/main refs/land/attestations', $a['local']['push']);
     eq('merge sub/ok --onto main --json', $argv_of($log));
 });
 test('exit 1 is refused and keeps the answer', function (Land $land) {
@@ -49,21 +51,38 @@ test('exit 1 is refused and keeps the answer', function (Land $land) {
 });
 test('exit 2 carries fix and docs', function (Land $land) {
     $e = throws(UsageException::class, fn () => $land->logs('users'));
-    eq('land merge <branch>... --onto main', $e->fix);
-    eq('https://docs.useland.dev/errors#exit-2', $e->docs);
+    eq('land check', $e->fix);
+    eq('https://useland.dev/docs/errors#exit-2', $e->docs);
 });
 test('exit 3 is still running', function (Land $land) {
     eq('land add', throws(StillRunningException::class, fn () => $land->add())->fix);
 });
-test('merge fresh', function (Land $land, string $log) use ($argv_of) {
-    $land->merge(['sub/ok'], onto: 'main', fresh: true);
-    eq('merge sub/ok --onto main --fresh --json', $argv_of($log));
+test('check, build and cancel', function (Land $land, string $log) use ($argv_of) {
+    eq(true, $land->check(['users'], onto: 'main', restore: true)['ok']);
+    eq('check users --onto main --restore --json', $argv_of($log));
+    eq('broken', throws(RefusedException::class, fn () => $land->check(['broken']))->answer['failing'][0]['test']);
+    $land->build('web');
+    eq('build web --json', $argv_of($log));
+    eq(true, $land->cancel('j1')['cancelled']);
+    eq('cancel j1 --json', $argv_of($log));
+});
+test("shell puts --json before the command, and its exit is an answer", function (Land $land, string $log) use ($argv_of) {
+    eq(['exit' => 1, 'output' => "no\n"], $land->shell->run(12, 'false'));
+    eq('shell 12 --json -- false', $argv_of($log));
+    $land->shell->end(12);
+    eq('shell 12 --end --json', $argv_of($log));
+});
+test('runners', function (Land $land, string $log) use ($argv_of) {
+    $land->runners->add('box', label: 'gpu');
+    eq('runner add box --label gpu --json', $argv_of($log));
+    $land->runners->rm('box');
+    eq('runner rm box --json', $argv_of($log));
 });
 test('status, repos, github and verify', function (Land $land, string $log) use ($argv_of) {
-    eq('glider', $land->status()['plan']);
+    eq('me', $land->status()['owner']);
     $land->repos->rm('me/shop');
     eq('repo rm me/shop --yes --json', $argv_of($log));
-    eq(true, $land->github(true)['on']);
+    eq(true, $land->github(true)['check']);
     eq('github on --json', $argv_of($log));
     eq(true, $land->verify('HEAD', 'keys.json', protected: 'main')['ok']);
     eq('verify HEAD --pubkey keys.json --protected main --json', $argv_of($log));
@@ -72,13 +91,9 @@ test("a secret's value goes on stdin", function (Land $land, string $log) use ($
     $land->secrets->set('STRIPE_KEY', 'sk_test_1');
     eq('secret set STRIPE_KEY --json', $argv_of($log));
     eq('sk_test_1', file_get_contents("$log.stdin"));
-});
-test('add and logs switches', function (Land $land, string $log) use ($argv_of) {
-    throws(StillRunningException::class, fn () => $land->add(dryRun: true, plane: 'pl1'));
-    eq('add --dry-run --plane pl1 --json', $argv_of($log));
-    throws(UsageException::class, fn () => $land->logs('users', run: 'ls'));
-    eq('logs users --run ls --json', $argv_of($log));
+    $land->secrets->setFrom('AWS_TOKEN', 'oidc:sts.amazonaws.com');
+    eq('secret set AWS_TOKEN --from oidc:sts.amazonaws.com --json', $argv_of($log));
 });
 
-echo $failed === 0 ? "8 passed\n" : "$failed failed\n";
+echo $failed === 0 ? "9 passed\n" : "$failed failed\n";
 exit($failed === 0 ? 0 : 1);

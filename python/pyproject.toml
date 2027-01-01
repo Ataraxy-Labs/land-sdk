@@ -1,6 +1,6 @@
 [project]
 name = "useland"
-version = "0.2.0"
+version = "0.3.0"
 description = "Typed wrappers over the land CLI's --json output"
 readme = "README.md"
 license = "MIT"
@@ -9,7 +9,7 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://useland.dev"
-Documentation = "https://docs.useland.dev"
+Documentation = "https://useland.dev/docs"
 
 [build-system]
 requires = ["setuptools>=77"]

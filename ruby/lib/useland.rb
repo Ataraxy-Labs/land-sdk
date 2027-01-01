@@ -19,7 +19,7 @@ module Useland
     end
   end
 
-  # exit 1: some branch was refused, a local test failed, or an add was refused. `answer` still holds what landed.
+  # exit 1: a branch was refused, a check failed, or an add was refused. `answer` still holds what landed.
   class RefusedError < LandError; end
   # exit 2: a usage or local error; `fix` is the command that fixes it.
   class UsageError < LandError; end
@@ -42,6 +42,8 @@ module Useland
 
     # Store one secret.
     def set(name, value) = @land.run(["secret", "set", name], stdin: value)
+    # No stored value: a fresh token for every job, such as "oidc:sts.amazonaws.com".
+    def set_from(name, source) = @land.run(["secret", "set", name, "--from", source])
     # Store every NAME=value line of a .env text.
     def set_many(dotenv) = @land.run(%w[secret set], stdin: dotenv)
     def list = @land.run(%w[secret list])
@@ -57,31 +59,50 @@ module Useland
     def rm(name) = @land.run(["repo", "rm", name, "--yes"])
   end
 
-  # The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`.
-  class Planes
+  # Your own machines that run this repository's tests.
+  class Runners
     def initialize(land) = @land = land
 
-    def list = @land.run(%w[plane list])
-    # Remove a plane (and unregister its repositories), or with repo: unregister one repository.
-    def rm(id = nil, repo: nil) = @land.run(["plane", "rm", *(repo ? ["--repo", repo] : [id.to_s])])
+    def list = @land.run(%w[runner list])
+    # Connect this machine, or the one ssh calls `host`. With a label it takes only the lines of .land/tests that say
+    # `;; on=LABEL`.
+    def add(host = nil, label: nil) = @land.run(["runner", "add", *host, *(label ? ["--label", label] : [])])
+    # The command to paste on a machine instead. It holds the machine's token, so treat it as a secret.
+    def command(label: nil) = @land.run(["runner", "add", "--print", *(label ? ["--label", label] : [])])
+    # By name or id: it gets no more work.
+    def rm(name) = @land.run(["runner", "rm", name])
+  end
+
+  # Failed `runs-on: land` jobs that are still held, so you can look inside. Off until an admin turns it on.
+  class Shell
+    def initialize(land) = @land = land
+
+    def list = @land.run(%w[shell])
+    def enable(on) = @land.run(["shell", on ? "on" : "off"])
+    # Run one shell line in a held job. "exit" and "output" are in the answer; a non-zero exit does not raise.
+    def run(job, command) = @land.run(["shell", job.to_s, "--", command])
+    # Let the machine go now.
+    def end(job) = @land.run(["shell", job.to_s, "--end"])
   end
 
   # Runs the land CLI. With no arguments it runs `land` on PATH in this process's working directory.
   class Land
-    attr_reader :secrets, :repos, :planes
+    attr_reader :secrets, :repos, :runners, :shell
 
     def initialize(bin: "land", cwd: nil, env: {})
       @bin, @cwd, @env = bin, cwd, env
       @secrets = Secrets.new(self)
       @repos = Repos.new(self)
-      @planes = Planes.new(self)
+      @runners = Runners.new(self)
+      @shell = Shell.new(self)
     end
 
     # Run `land <args> --json` and return its JSON; a non-zero exit raises the typed error.
     def run(args, stdin: "")
       opts = { stdin_data: stdin }
       opts[:chdir] = @cwd if @cwd
-      out, err, status = Open3.capture3(@env, @bin, *args, "--json", **opts)
+      at = args.index("--") || args.length # the words after -- belong to the command it names
+      out, err, status = Open3.capture3(@env, @bin, *args[...at], "--json", *args[at..], **opts)
       last = out.strip.lines.last
       answer =
         begin
@@ -89,22 +110,32 @@ module Useland
         rescue JSON::ParserError
           { "error" => "land printed no JSON (exit #{status.exitstatus}): #{err.strip[-500..] || err.strip}" }
         end
-      raise Useland.error_for(status.exitstatus, answer) unless status.success?
+      # a command run in a held job exits with its own code, which is an answer and not an error of land's
+      ran = args.first == "shell" && answer.key?("exit")
+      raise Useland.error_for(status.exitstatus, answer) unless status.success? || ran
 
       answer
     end
 
-    # Merge branches onto a target on land and prove the result. Exit 1 (some refused) raises RefusedError.
-    # fresh: runs every test command, carrying none (a nightly run that catches flaky tests).
-    def merge(branches, onto:, result_tree: false, fresh: false)
-      run(["merge", *branches, "--onto", onto, *(result_tree ? %w[--result tree] : []), *(fresh ? ["--fresh"] : [])])
+    # Merge branches onto a target on land and prove the result. Exit 1 (some refused) raises RefusedError. Run
+    # answer["local"]["push"] to move the target.
+    def merge(branches, onto:) = run(["merge", *branches, "--onto", onto])
+
+    # Test the working tree on land, uncommitted edits included: every test, or only the named units. Moves no branch.
+    # A failing test raises RefusedError. restore: also writes the output of each passing `keep` line here.
+    def check(units = [], onto: nil, restore: false)
+      run(["check", *units, *(onto ? ["--onto", onto] : []), *(restore ? ["--restore"] : [])])
     end
 
-    # Connect this repository (or preview with dry_run). land sizes a check and bounds its time itself; a
-    # .land/tests line's `;; cpu=N` sizes that line.
-    def add(dry_run: false, plane: nil)
-      run(["add", *(dry_run ? ["--dry-run"] : []), *(plane ? ["--plane", plane] : [])])
-    end
+    # Build on land's Linux and copy the result into this checkout: a `keep` line of .land/tests by name, or a Rust
+    # binary with bin:.
+    def build(unit = nil, bin: nil) = run(["build", *unit, *(bin ? ["--bin", bin] : [])])
+
+    # Stop a check, merge or add that is still running ("job" in a StillRunningError's answer).
+    def cancel(job) = run(["cancel", job])
+
+    # Connect this repository, once.
+    def add = run(["add"])
 
     # Who this machine is signed in as, this month's usage, recent merges and a dashboard link.
     def status = run(["status"])
@@ -115,6 +146,9 @@ module Useland
       { "--policy" => policy, "--protected" => protected, "--repo" => repo }.each { |k, v| a.push(k, v) if v }
       run(a)
     end
+
+    # The policy hash verify can pin, from the .land files committed at ref. Offline, no keys needed.
+    def print_policy(ref) = run(["verify", ref, "--print-policy"])
 
     # Whether land checks this repository's GitHub pull requests itself; on: true/false turns it on or off (owner only).
     def github(on: nil) = run(["github", *(on.nil? ? [] : [on ? "on" : "off"])])
@@ -130,10 +164,8 @@ module Useland
     # Your reports and land's replies.
     def reports = run(["report", "--list"])
 
-    # The output of the tests the last merge refused (all, or the named one); with `run`, a command in that test's
-    # view on land's runner, with your local changes (this replaces the old `local`).
-    def logs(name = nil, run: nil)
-      self.run(["logs", *(name ? [name] : []), *(run.nil? ? [] : ["--run", run])])
-    end
+    # The whole output of each test that failed in the last check, merge or add on this machine, or of the named one.
+    # To run one again with your local changes, use check([name]).
+    def logs(name = nil) = run(["logs", *name])
   end
 end

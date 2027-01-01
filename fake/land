@@ -3,20 +3,31 @@
 printf '%s\n' "$*" > "$FAKE_LAND_LOG"
 cat > "$FAKE_LAND_LOG.stdin"
 case "$1 $2" in
-  "merge sub/ok") echo '{"landed":["sub/ok"],"refused":[],"result":"abc","push":"git push --atomic origin abc:main refs/land/attestations"}' ;;
-  "merge sub/bad") echo '{"landed":[],"refused":[{"branch":"sub/bad","test":"users"}]}'; exit 1 ;;
-  "merge --local") echo '{"error":"land merge --local is gone","fix":"land logs --run '"'"'<command>'"'"'","docs":"https://docs.useland.dev/errors#exit-2"}'; exit 2 ;;
-  "secret set") echo '{"set":"STRIPE_KEY","repo":"me/shop"}' ;;
-  "logs users") echo '{"error":"no merge on this machine was refused","fix":"land merge <branch>... --onto main","docs":"https://docs.useland.dev/errors#exit-2"}'; exit 2 ;;
-  "status --json") echo '{"account":"me","plan":"glider","computeMinutes":159,"includedMinutes":25000,"dashboard":"https://useland.dev/dashboard"}' ;;
-  "repo list") echo '{"repos":[{"name":"me/shop","landed":3,"refused":1}]}' ;;
-  "repo rm") echo '{"removed":"me/shop"}' ;;
-  "github --json") echo '{"on":false,"repo":"me/shop","check":"land onto main"}' ;;
-  "github on") echo '{"on":true,"repo":"me/shop","check":"land onto main"}' ;;
-  "verify HEAD") echo '{"ok":true,"tree":"abc","tests":3}' ;;
-  "advise --json") echo '{"items":[]}' ;;
-  "report --title") echo '{"filed":"r1"}' ;;
-  "report --list") echo '{"reports":[]}' ;;
-  "plane list") echo '{"planes":[]}' ;;
-  *) echo '{"job":"j1","state":"running","again":"land add"}'; exit 3 ;;
+  "merge sub/ok") printf '%s\n' '{"landed":["sub/ok"],"refused":[],"result":"abc","tests":{"total":3,"ran":1,"carried":2},"local":{"commit":"abc","push":"git push --atomic origin abc:refs/heads/main refs/land/attestations"}}' ;;
+  "merge sub/bad") printf '%s\n' '{"landed":[],"refused":[{"who":"sub/bad","why":"tests_failed","failing":[{"test":"users"}]}]}'; exit 1 ;;
+  "check users") printf '%s\n' '{"ok":true,"state":"done","tests":{"total":1,"ran":1,"carried":0},"failing":[]}' ;;
+  "check broken") printf '%s\n' '{"ok":false,"state":"done","tests":{"total":1,"ran":1,"carried":0},"failing":[{"test":"broken"}]}'; exit 1 ;;
+  "build web") printf '%s\n' '{"ok":true,"state":"done","restored":{"files":2}}' ;;
+  "cancel j1") printf '%s\n' '{"cancelled":true}' ;;
+  "shell --json") printf '%s\n' '{"on":true,"held":[{"job":12,"name":"test","left":800}],"repo":"me/shop"}' ;;
+  "shell 12") case "$*" in
+      *"--json -- false") printf '%s\n' '{"exit":1,"output":"no\n"}'; exit 1 ;;
+      *"--json -- "*) printf '%s\n' '{"exit":0,"output":"ok\n"}' ;;
+      *) printf '%s\n' '{"ended":true}' ;;
+    esac ;;
+  "runner list") printf '%s\n' '{"repo":"me/shop","runners":[{"id":"r1","machine":"box","labels":["gpu"],"online":true}]}' ;;
+  "runner add") printf '%s\n' '{"repo":"me/shop","id":"r1","name":"box","labels":["gpu"],"online":true}' ;;
+  "runner rm") printf '%s\n' '{"repo":"me/shop","removed":"r1"}' ;;
+  "secret set") printf '%s\n' '{"set":"STRIPE_KEY","repo":"me/shop"}' ;;
+  "logs users") printf '%s\n' '{"error":"no check, merge, or add answer on this machine yet","fix":"land check","docs":"https://useland.dev/docs/errors#exit-2"}'; exit 2 ;;
+  "status --json") printf '%s\n' '{"signed_in":true,"owner":"me","agent":"laptop","via":"~/.land/credentials","usage":{"month":"2027-01","landed":3,"computeMinutes":159},"recent":[],"dashboard":"https://useland.dev/dashboard"}' ;;
+  "repo list") printf '%s\n' '{"repos":[{"repo":"me/shop","landed":3,"refused":1}]}' ;;
+  "repo rm") printf '%s\n' '{"removed":"me/shop"}' ;;
+  "github --json") printf '%s\n' '{"check":false,"check_name":"land onto main","repo":"me/shop"}' ;;
+  "github on") printf '%s\n' '{"check":true,"check_name":"land onto main","repo":"me/shop"}' ;;
+  "verify HEAD") printf '%s\n' '{"ok":true,"tree":"abc"}' ;;
+  "advise --json") printf '%s\n' '{"items":[]}' ;;
+  "report --title") printf '%s\n' '{"id":1}' ;;
+  "report --list") printf '%s\n' '{"reports":[]}' ;;
+  *) printf '%s\n' '{"job":"j1","state":"running","again":"land add"}'; exit 3 ;;
 esac

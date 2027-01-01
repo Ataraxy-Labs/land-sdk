@@ -9,24 +9,25 @@ It is not published to crates.io yet. Add it from the public repository.
 ```toml
 # Cargo.toml
 [dependencies]
-useland = { git = "https://github.com/Ataraxy-Labs/land-sdk", tag = "v0.2.0" }
+useland = { git = "https://github.com/Ataraxy-Labs/land-sdk", tag = "v0.3.0" }
 ```
 
 ```rust
-use useland::{AddOptions, Kind, Land};
+use useland::{CheckOptions, Kind, Land};
 
 let land = Land::new().cwd("/path/to/repo");
 
-match land.merge(&["sub/api", "sub/ledger"], "main", &useland::MergeOptions::default()) {
-    Ok(answer) => println!("{}", answer["push"]), // the push command that moves main
+match land.merge(&["sub/api", "sub/ledger"], "main") {
+    Ok(answer) => println!("{}", answer["local"]["push"]), // the push command that moves main
     Err(e) if e.kind == Kind::Refused => println!("{} {:?}", e.answer["refused"], e.fix),
     Err(e) => return Err(e.into()),
 }
 
-land.status()?;                                                  // who you are, this month's usage, recent merges
-land.add(&AddOptions { dry_run: true, ..Default::default() })?;  // what an add would send, and recipes to start from
-land.logs(Some("users"), None)?;                                 // the output of a refused test
-land.logs(Some("users"), Some("ls -la"))?;                       // a command in that test's view on land's runner
+land.status()?;                                     // who you are, this month's usage, recent merges
+land.check(&["users"], &CheckOptions::default())?;  // test your uncommitted changes on land
+land.build(Some("web"), None)?;                     // build on land's Linux and copy the result here
+land.logs(Some("users"))?;                          // the output of a failed test
+land.runners().list()?;                             // your own machines
 land.secrets().set("STRIPE_KEY", &std::env::var("STRIPE_KEY")?)?;
 ```
 
@@ -35,7 +36,7 @@ Every non-zero exit returns a `LandError` with `kind`, `code`, `fix` (the comman
 
 | exit | `kind` | means |
 |---|---|---|
-| 1 | `Kind::Refused` | a branch was refused (the answer still holds what landed) |
+| 1 | `Kind::Refused` | a branch was refused (the answer still holds what landed), or a check failed |
 | 2 | `Kind::Usage` | a usage or local error |
 | 3 | `Kind::StillRunning` | land is still working, so make the same call again |
 | 4 | `Kind::CouldNotCheck` | land could not check, so make the same call again |

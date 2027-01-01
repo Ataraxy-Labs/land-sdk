@@ -14,63 +14,51 @@ from typing import Any, Dict, List, Optional, Sequence, TypedDict
 __all__ = ["Land", "LandError", "RefusedError", "UsageError", "StillRunningError", "CouldNotCheckError", "error_for"]
 
 
-class RanUnit(TypedDict, total=False):
-    name: str
-    state: str  # "ran", "failed", "rerun", "not_run"
-    seconds: float
-    why: str
-    exit: int
-    output: str
-
-
 class Tests(TypedDict, total=False):
+    """How many tests there are, how many ran, and how many were carried because nothing they read changed."""
+
     total: int
     ran: int
     carried: int
-    failed: int
-    ran_units: List[RanUnit]
 
 
-class Change(TypedDict, total=False):
-    """One file a landing changes on the target. A binary file has no line counts."""
-
-    path: str
-    status: str  # added, deleted, modified or renamed
-    # "from" (the old path of a rename) is a Python keyword: read it as change["from"]
-    added: int
-    removed: int
-    binary: bool
-
-
-class Changes(TypedDict, total=False):
-    """What a landing changes on the target: git's own counts of the target against the result."""
-
-    files: int
-    added: int
-    removed: int
-    entries: List[Change]  # at most 500 files; ``more`` says how many are left out
-    more: int
+class Local(TypedDict, total=False):
+    commit: str
+    push: str  # the exact command that moves the target to the result
+    tree: str
+    ref: str
 
 
 class MergeAnswer(TypedDict, total=False):
-    changes: Changes  # absent when nothing landed
     landed: List[str]
-    refused: List[Dict[str, Any]]
-    result: str  # the commit to push
-    push: str  # the exact push command
+    refused: List[Dict[str, Any]]  # each with who, why, and for a test failure failing
+    result: str  # the merge commit land built in your repository
+    local: Local  # no "push" when nothing landed
     tests: Tests
+
+
+class CheckAnswer(TypedDict, total=False):
+    """``land check`` and ``land build``. ``restored`` is there when files came back into the working tree."""
+
+    ok: bool
+    state: str
+    tests: Tests
+    failing: List[Dict[str, Any]]
+    units: List[Dict[str, Any]]
+    restored: Any
 
 
 class AddAnswer(TypedDict, total=False):
     added: bool
-    dry_run: bool
     repo: str
-    suggest: List[Dict[str, Any]]  # recipes to start from, when the tree has no .land/tests and no workflow
+    branch: str
+    tree: str
+    failing: List[Dict[str, Any]]
 
 
 class LogsAnswer(TypedDict, total=False):
-    failing: List[Dict[str, Any]]
-    probe: Dict[str, Any]
+    of: str  # the command the answer is from, such as "land merge"
+    failing: List[Dict[str, Any]]  # branch, test, output, why, and probe: the command that runs the test again
 
 
 class LandError(Exception):
@@ -82,7 +70,7 @@ class LandError(Exception):
 
 
 class RefusedError(LandError):
-    """exit 1: some branch was refused, a local test failed, or an add was refused. ``answer`` still holds what landed."""
+    """exit 1: a branch was refused, a check failed, or an add was refused. ``answer`` still holds what landed."""
 
 
 class UsageError(LandError):
@@ -110,10 +98,11 @@ def error_for(code: int, answer: Dict[str, Any]) -> LandError:
 class StatusAnswer(TypedDict, total=False):
     """``land status``: who this machine is signed in as, this month's usage, recent merges, a dashboard link."""
 
-    account: str
-    plan: str
-    computeMinutes: float
-    includedMinutes: int
+    signed_in: bool
+    owner: str
+    agent: str
+    usage: Optional[Dict[str, Any]]  # landed, refused, computeMinutes, freeMinutes, estimatedChargeUsd and more
+    recent: Optional[List[Dict[str, Any]]]
     dashboard: str
 
 
@@ -130,17 +119,48 @@ class _Repos:
         return self._land.run(["repo", "rm", name, "--yes"])
 
 
-class _Planes:
+class _Runners:
+    """Your own machines that run this repository's tests."""
+
     def __init__(self, land: "Land"):
         self._land = land
 
     def list(self) -> Dict[str, Any]:
-        """The account's self-hosted data planes. Making one needs the owner's browser: run ``land plane create``."""
-        return self._land.run(["plane", "list"])
+        return self._land.run(["runner", "list"])
 
-    def rm(self, plane_id: Optional[str] = None, repo: Optional[str] = None) -> Dict[str, Any]:
-        """Remove a plane (and unregister its repositories), or with ``repo`` unregister one repository."""
-        return self._land.run(["plane", "rm", *(["--repo", repo] if repo else [plane_id or ""])])
+    def add(self, host: Optional[str] = None, label: Optional[str] = None) -> Dict[str, Any]:
+        """Connect this machine, or the one ssh calls ``host``. With a label it takes only the lines of .land/tests
+        that say ``;; on=LABEL``."""
+        return self._land.run(["runner", "add", *([host] if host else []), *(["--label", label] if label else [])])
+
+    def command(self, label: Optional[str] = None) -> Dict[str, Any]:
+        """The command to paste on a machine instead. It holds the machine's token, so treat it as a secret."""
+        return self._land.run(["runner", "add", "--print", *(["--label", label] if label else [])])
+
+    def rm(self, name: str) -> Dict[str, Any]:
+        """By name or id: it gets no more work."""
+        return self._land.run(["runner", "rm", name])
+
+
+class _Shell:
+    """Failed ``runs-on: land`` jobs that are still held, so you can look inside. Off until an admin turns it on."""
+
+    def __init__(self, land: "Land"):
+        self._land = land
+
+    def list(self) -> Dict[str, Any]:
+        return self._land.run(["shell"])
+
+    def enable(self, on: bool) -> Dict[str, Any]:
+        return self._land.run(["shell", "on" if on else "off"])
+
+    def run(self, job: Any, command: str) -> Dict[str, Any]:
+        """Run one shell line in a held job. ``exit`` and ``output`` are in the answer; a non-zero exit does not raise."""
+        return self._land.run(["shell", str(job), "--", command])
+
+    def end(self, job: Any) -> Dict[str, Any]:
+        """Let the machine go now."""
+        return self._land.run(["shell", str(job), "--end"])
 
 
 class _Secrets:
@@ -150,6 +170,10 @@ class _Secrets:
     def set(self, name: str, value: str) -> Dict[str, Any]:
         """Store one secret. The value goes on stdin, never in an argument."""
         return self._land.run(["secret", "set", name], stdin=value)
+
+    def set_from(self, name: str, source: str) -> Dict[str, Any]:
+        """No stored value: a fresh token for every job, such as ``oidc:sts.amazonaws.com``."""
+        return self._land.run(["secret", "set", name, "--from", source])
 
     def set_many(self, dotenv: str) -> Dict[str, Any]:
         """Store every NAME=value line of a .env text."""
@@ -167,40 +191,58 @@ class Land:
         self.bin, self.cwd, self.env = bin, cwd, env or {}
         self.secrets = _Secrets(self)
         self.repos = _Repos(self)
-        self.planes = _Planes(self)
+        self.runners = _Runners(self)
+        self.shell = _Shell(self)
 
     def run(self, args: Sequence[str], stdin: str = "") -> Dict[str, Any]:
         """Run ``land <args> --json`` and return its JSON; a non-zero exit raises the typed error."""
-        p = subprocess.run([self.bin, *args, "--json"], cwd=self.cwd, env={**os.environ, **self.env},
+        args = list(args)
+        at = args.index("--") if "--" in args else len(args)  # the words after -- belong to the command it names
+        p = subprocess.run([self.bin, *args[:at], "--json", *args[at:]], cwd=self.cwd, env={**os.environ, **self.env},
                            input=stdin, capture_output=True, text=True)
         lines = p.stdout.strip().splitlines()
         try:
             answer = json.loads(lines[-1]) if lines else {}
         except json.JSONDecodeError:
             answer = {"error": f"land printed no JSON (exit {p.returncode}): {p.stderr.strip()[-500:]}"}
-        if p.returncode != 0:
+        # a command run in a held job exits with its own code, which is an answer and not an error of land's
+        if p.returncode != 0 and not (args[:1] == ["shell"] and "exit" in answer):
             raise error_for(p.returncode, answer)
         return answer
 
-    def merge(self, branches: Sequence[str], onto: str, result_tree: bool = False, fresh: bool = False) -> MergeAnswer:
+    def merge(self, branches: Sequence[str], onto: str) -> MergeAnswer:
         """Merge branches onto a target on land and prove the result. Exit 1 (some refused) raises RefusedError.
-        ``fresh`` runs every test command, carrying none (a nightly run that catches flaky tests)."""
-        return self.run(["merge", *branches, "--onto", onto, *(["--result", "tree"] if result_tree else []),
-                         *(["--fresh"] if fresh else [])])  # type: ignore[return-value]
+        Run ``answer["local"]["push"]`` to move the target."""
+        return self.run(["merge", *branches, "--onto", onto])  # type: ignore[return-value]
 
-    def add(self, dry_run: bool = False, plane: Optional[str] = None) -> AddAnswer:
-        """Connect this repository (or preview with dry_run). land sizes a check and bounds its time itself; a
-        ``.land/tests`` line's ``;; cpu=N`` sizes that line."""
-        return self.run(["add", *(["--dry-run"] if dry_run else []), *(["--plane", plane] if plane else [])])  # type: ignore[return-value]
+    def check(self, units: Sequence[str] = (), onto: Optional[str] = None, restore: bool = False) -> CheckAnswer:
+        """Test the working tree on land, uncommitted edits included: every test, or only the named ones. Moves no
+        branch. A failing test raises RefusedError. ``restore`` also writes the output of each passing ``keep`` line
+        here."""
+        return self.run(["check", *units, *(["--onto", onto] if onto else []),
+                         *(["--restore"] if restore else [])])  # type: ignore[return-value]
+
+    def build(self, unit: Optional[str] = None, bin: Optional[str] = None) -> CheckAnswer:
+        """Build on land's Linux and copy the result into this checkout: a ``keep`` line of .land/tests by name, or a
+        Rust binary with ``bin``."""
+        return self.run(["build", *([unit] if unit else []), *(["--bin", bin] if bin else [])])  # type: ignore[return-value]
+
+    def cancel(self, job: str) -> Dict[str, Any]:
+        """Stop a check, merge or add that is still running (``answer["job"]`` of a StillRunningError)."""
+        return self.run(["cancel", job])
+
+    def add(self) -> AddAnswer:
+        """Connect this repository, once."""
+        return self.run(["add"])  # type: ignore[return-value]
 
     def status(self) -> StatusAnswer:
         """Who this machine is signed in as, this month's usage, recent merges and a dashboard link."""
         return self.run(["status"])  # type: ignore[return-value]
 
-    def logs(self, name: Optional[str] = None, run: Optional[str] = None) -> LogsAnswer:
-        """The output of the tests the last merge refused; with ``run``, a command in that test's view on land's runner
-        (with your local changes). This replaces the old ``local()``: land runs tests only in its own view."""
-        return self.run(["logs", *([name] if name else []), *(["--run", run] if run is not None else [])])  # type: ignore[return-value]
+    def logs(self, name: Optional[str] = None) -> LogsAnswer:
+        """The whole output of each test that failed in the last check, merge or add on this machine, or of the named
+        one. To run one again with your local changes, use ``check([name])``."""
+        return self.run(["logs", *([name] if name else [])])  # type: ignore[return-value]
 
     def verify(self, ref: str, pubkey: str, policy: Optional[str] = None, protected: Optional[str] = None,
                repo: Optional[str] = None) -> Dict[str, Any]:
@@ -210,6 +252,10 @@ class Land:
             if v:
                 a += [k, v]
         return self.run(a)
+
+    def print_policy(self, ref: str) -> Dict[str, Any]:
+        """The policy hash ``verify`` can pin, from the .land files committed at ``ref``. Offline, no keys needed."""
+        return self.run(["verify", ref, "--print-policy"])
 
     def github(self, on: Optional[bool] = None) -> Dict[str, Any]:
         """Whether land checks this repository's GitHub pull requests itself; ``on=True``/``False`` turns it on or off

@@ -8,7 +8,7 @@ It is not published to Packagist yet. Add the public repository to Composer.
 
 ```sh
 composer config repositories.land-sdk vcs https://github.com/Ataraxy-Labs/land-sdk
-composer require ataraxy-labs/useland:^0.2
+composer require ataraxy-labs/useland:^0.3
 ```
 
 ```php
@@ -19,16 +19,17 @@ $land = new Land(cwd: "/path/to/repo");
 
 try {
     $answer = $land->merge(["sub/api", "sub/ledger"], onto: "main");
-    echo $answer["push"]; // the push command that moves main
+    echo $answer["local"]["push"]; // the push command that moves main
 } catch (RefusedException $e) {
     print_r($e->answer["refused"]);
     echo $e->fix;
 }
 
 $land->status();                               // who you are, this month's usage, recent merges
-$land->add(dryRun: true);                      // what an add would send, and recipes to start from
-$land->logs("users");                          // the output of a refused test
-$land->logs("users", run: "ls -la");           // a command in that test's view on land's runner
+$land->check(["users"]);                       // test your uncommitted changes on land
+$land->build("web");                           // build on land's Linux and copy the result here
+$land->logs("users");                          // the output of a failed test
+$land->runners->list();                        // your own machines
 $land->secrets->set("STRIPE_KEY", getenv("STRIPE_KEY"));
 ```
 
@@ -37,7 +38,7 @@ Each one extends `Useland\LandException`, so catching that catches them all.
 
 | exit | exception | means |
 |---|---|---|
-| 1 | `RefusedException` | a branch was refused (the answer still holds what landed) |
+| 1 | `RefusedException` | a branch was refused (the answer still holds what landed), or a check failed |
 | 2 | `UsageException` | a usage or local error |
 | 3 | `StillRunningException` | land is still working, so make the same call again |
 | 4 | `CouldNotCheckException` | land could not check, so make the same call again |

@@ -32,7 +32,7 @@ class LandException extends \RuntimeException
     }
 }
 
-/** exit 1: some branch was refused, a local test failed, or an add was refused. $answer still holds what landed. */
+/** exit 1: a branch was refused, a check failed, or an add was refused. $answer still holds what landed. */
 final class RefusedException extends LandException {}
 /** exit 2: a usage or local error; $fix is the command that fixes it. */
 final class UsageException extends LandException {}
@@ -48,6 +48,8 @@ final class Secrets
 
     /** Store one secret. */
     public function set(string $name, string $value): array { return $this->land->run(['secret', 'set', $name], $value); }
+    /** No stored value: a fresh token for every job, such as oidc:sts.amazonaws.com. */
+    public function setFrom(string $name, string $source): array { return $this->land->run(['secret', 'set', $name, '--from', $source]); }
     /** Store every NAME=value line of a .env text. */
     public function setMany(string $dotenv): array { return $this->land->run(['secret', 'set'], $dotenv); }
     public function list(): array { return $this->land->run(['secret', 'list']); }
@@ -65,18 +67,44 @@ final class Repos
     public function rm(string $name): array { return $this->land->run(['repo', 'rm', $name, '--yes']); }
 }
 
-/** The account's self-hosted data planes. Making one needs the owner's browser: `land plane create`. */
-final class Planes
+/** Your own machines that run this repository's tests. */
+final class Runners
 {
     public function __construct(private readonly Land $land) {}
 
-    public function list(): array { return $this->land->run(['plane', 'list']); }
+    public function list(): array { return $this->land->run(['runner', 'list']); }
 
-    /** Remove a plane (and unregister its repositories), or with $repo unregister one repository. */
-    public function rm(?string $id = null, ?string $repo = null): array
+    /**
+     * Connect this machine, or the one ssh calls $host. With a label it takes only the lines of .land/tests that say
+     * `;; on=LABEL`.
+     */
+    public function add(?string $host = null, ?string $label = null): array
     {
-        return $this->land->run(['plane', 'rm', ...($repo !== null ? ['--repo', $repo] : [(string) $id])]);
+        return $this->land->run(['runner', 'add', ...($host !== null ? [$host] : []),
+            ...($label !== null ? ['--label', $label] : [])]);
     }
+
+    /** The command to paste on a machine instead. It holds the machine's token, so treat it as a secret. */
+    public function command(?string $label = null): array
+    {
+        return $this->land->run(['runner', 'add', '--print', ...($label !== null ? ['--label', $label] : [])]);
+    }
+
+    /** By name or id: it gets no more work. */
+    public function rm(string $name): array { return $this->land->run(['runner', 'rm', $name]); }
+}
+
+/** Failed `runs-on: land` jobs that are still held, so you can look inside. Off until an admin turns it on. */
+final class Shell
+{
+    public function __construct(private readonly Land $land) {}
+
+    public function list(): array { return $this->land->run(['shell']); }
+    public function enable(bool $on): array { return $this->land->run(['shell', $on ? 'on' : 'off']); }
+    /** Run one shell line in a held job. exit and output are in the answer; a non-zero exit does not throw. */
+    public function run(int|string $job, string $command): array { return $this->land->run(['shell', (string) $job, '--', $command]); }
+    /** Let the machine go now. */
+    public function end(int|string $job): array { return $this->land->run(['shell', (string) $job, '--end']); }
 }
 
 /** Runs the land CLI. With no arguments it runs `land` on PATH in this process's working directory. */
@@ -84,7 +112,8 @@ final class Land
 {
     public readonly Secrets $secrets;
     public readonly Repos $repos;
-    public readonly Planes $planes;
+    public readonly Runners $runners;
+    public readonly Shell $shell;
 
     /** @param array<string,string> $env extra environment for the CLI, e.g. LAND_TOKEN */
     public function __construct(
@@ -94,14 +123,17 @@ final class Land
     ) {
         $this->secrets = new Secrets($this);
         $this->repos = new Repos($this);
-        $this->planes = new Planes($this);
+        $this->runners = new Runners($this);
+        $this->shell = new Shell($this);
     }
 
     /** Run `land <args> --json` and return its JSON; a non-zero exit throws the typed exception. */
     public function run(array $args, string $stdin = ''): array
     {
         $err = tmpfile();   // stderr goes to a file so a full pipe can never stall the call
-        $p = proc_open([$this->bin, ...$args, '--json'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => $err], $pipes,
+        $at = array_search('--', $args, true);   // the words after -- belong to the command it names
+        $at = $at === false ? count($args) : $at;
+        $p = proc_open([$this->bin, ...array_slice($args, 0, $at), '--json', ...array_slice($args, $at)], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => $err], $pipes,
             $this->cwd, $this->env ? array_merge(getenv(), $this->env) : null);
         if (!is_resource($p)) {
             throw LandException::for(-1, ['error' => 'land did not start']);
@@ -119,29 +151,52 @@ final class Land
         if (!is_array($answer)) {
             $answer = ['error' => "land printed no JSON (exit $code): " . substr($stderr, -500)];
         }
-        if ($code !== 0) {
+        // a command run in a held job exits with its own code, which is an answer and not an error of land's
+        $ran = ($args[0] ?? '') === 'shell' && isset($answer['exit']);
+        if ($code !== 0 && !$ran) {
             throw LandException::for($code, $answer);
         }
         return $answer;
     }
 
     /**
-     * Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedException.
-     * $fresh runs every test command, carrying none (a nightly run that catches flaky tests).
+     * Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedException. Run
+     * $answer['local']['push'] to move the target.
      */
-    public function merge(array $branches, string $onto, bool $resultTree = false, bool $fresh = false): array
+    public function merge(array $branches, string $onto): array
     {
-        return $this->run(['merge', ...$branches, '--onto', $onto, ...($resultTree ? ['--result', 'tree'] : []),
-            ...($fresh ? ['--fresh'] : [])]);
+        return $this->run(['merge', ...$branches, '--onto', $onto]);
     }
 
     /**
-     * Connect this repository (or preview with dryRun). land sizes a check and bounds its time itself; a .land/tests
-     * line's `;; cpu=N` sizes that line.
+     * Test the working tree on land, uncommitted edits included: every test, or only the named units. Moves no branch.
+     * A failing test throws RefusedException. $restore also writes the output of each passing `keep` line here.
      */
-    public function add(bool $dryRun = false, ?string $plane = null): array
+    public function check(array $units = [], ?string $onto = null, bool $restore = false): array
     {
-        return $this->run(['add', ...($dryRun ? ['--dry-run'] : []), ...($plane !== null ? ['--plane', $plane] : [])]);
+        return $this->run(['check', ...$units, ...($onto !== null ? ['--onto', $onto] : []),
+            ...($restore ? ['--restore'] : [])]);
+    }
+
+    /**
+     * Build on land's Linux and copy the result into this checkout: a `keep` line of .land/tests by name, or a Rust
+     * binary with $bin.
+     */
+    public function build(?string $unit = null, ?string $bin = null): array
+    {
+        return $this->run(['build', ...($unit !== null ? [$unit] : []), ...($bin !== null ? ['--bin', $bin] : [])]);
+    }
+
+    /** Stop a check, merge or add that is still running (job in a StillRunningException's answer). */
+    public function cancel(string $job): array
+    {
+        return $this->run(['cancel', $job]);
+    }
+
+    /** Connect this repository, once. */
+    public function add(): array
+    {
+        return $this->run(['add']);
     }
 
     /** Who this machine is signed in as, this month's usage, recent merges and a dashboard link. */
@@ -161,6 +216,12 @@ final class Land
             }
         }
         return $this->run($a);
+    }
+
+    /** The policy hash verify can pin, from the .land files committed at $ref. Offline, no keys needed. */
+    public function printPolicy(string $ref): array
+    {
+        return $this->run(['verify', $ref, '--print-policy']);
     }
 
     /** Whether land checks this repository's GitHub pull requests itself; true/false turns it on or off (owner only). */
@@ -189,11 +250,11 @@ final class Land
     }
 
     /**
-     * The output of the tests the last merge refused (all, or the named one); with $run, a command in that test's
-     * view on land's runner, with your local changes (this replaces the old local()).
+     * The whole output of each test that failed in the last check, merge or add on this machine, or of the named one.
+     * To run one again with your local changes, use check([$name]).
      */
-    public function logs(?string $name = null, ?string $run = null): array
+    public function logs(?string $name = null): array
     {
-        return $this->run(['logs', ...($name !== null ? [$name] : []), ...($run !== null ? ['--run', $run] : [])]);
+        return $this->run(['logs', ...($name !== null ? [$name] : [])]);
     }
 }

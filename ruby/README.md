@@ -8,7 +8,7 @@ It is not published to RubyGems yet. Add it from the public repository.
 
 ```ruby
 # Gemfile
-gem "useland", git: "https://github.com/Ataraxy-Labs/land-sdk", tag: "v0.2.0", glob: "ruby/*.gemspec"
+gem "useland", git: "https://github.com/Ataraxy-Labs/land-sdk", tag: "v0.3.0", glob: "ruby/*.gemspec"
 ```
 
 ```ruby
@@ -18,15 +18,16 @@ land = Useland::Land.new(cwd: "/path/to/repo")
 
 begin
   answer = land.merge(["sub/api", "sub/ledger"], onto: "main")
-  puts answer["push"] # the push command that moves main
+  puts answer["local"]["push"] # the push command that moves main
 rescue Useland::RefusedError => e
   puts e.answer["refused"], e.fix
 end
 
 land.status                                   # who you are, this month's usage, recent merges
-land.add(dry_run: true)                       # what an add would send, and recipes to start from
-land.logs("users")                            # the output of a refused test
-land.logs("users", run: "ls -la")             # a command in that test's view on land's runner
+land.check(["users"])                         # test your uncommitted changes on land
+land.build("web")                             # build on land's Linux and copy the result here
+land.logs("users")                            # the output of a failed test
+land.runners.list                             # your own machines
 land.secrets.set("STRIPE_KEY", ENV["STRIPE_KEY"])
 ```
 
@@ -35,7 +36,7 @@ Each one is a `Useland::LandError`, so rescuing that catches them all.
 
 | exit | error | means |
 |---|---|---|
-| 1 | `Useland::RefusedError` | a branch was refused (the answer still holds what landed) |
+| 1 | `Useland::RefusedError` | a branch was refused (the answer still holds what landed), or a check failed |
 | 2 | `Useland::UsageError` | a usage or local error |
 | 3 | `Useland::StillRunningError` | land is still working, so make the same call again |
 | 4 | `Useland::CouldNotCheckError` | land could not check, so make the same call again |

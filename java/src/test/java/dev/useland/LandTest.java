@@ -50,7 +50,10 @@ public final class LandTest {
     @SuppressWarnings("unchecked")
     public static void main(String[] args) {
         test("merge returns the answer and passes --json", (land, log) -> {
-            eq(List.of("sub/ok"), land.merge(List.of("sub/ok"), "main").get("landed"));
+            Map<String, Object> a = land.merge(List.of("sub/ok"), "main");
+            eq(List.of("sub/ok"), a.get("landed"));
+            eq("git push --atomic origin abc:refs/heads/main refs/land/attestations",
+                    ((Map<String, Object>) a.get("local")).get("push"));
             eq("merge sub/ok --onto main --json", argv(log));
         });
         test("exit 1 is refused and keeps the answer", (land, log) -> {
@@ -60,21 +63,38 @@ public final class LandTest {
         });
         test("exit 2 carries fix and docs", (land, log) -> {
             LandException e = thrown(LandException.Usage.class, () -> land.logs("users"));
-            eq("land merge <branch>... --onto main", e.fix);
-            eq("https://docs.useland.dev/errors#exit-2", e.docs);
+            eq("land check", e.fix);
+            eq("https://useland.dev/docs/errors#exit-2", e.docs);
         });
         test("exit 3 is still running", (land, log) ->
                 eq("land add", thrown(LandException.StillRunning.class, land::add).fix));
-        test("merge fresh", (land, log) -> {
-            land.merge(List.of("sub/ok"), "main", false, true);
-            eq("merge sub/ok --onto main --fresh --json", argv(log));
+        test("check, build and cancel", (land, log) -> {
+            eq(true, land.check(List.of("users"), "main", true).get("ok"));
+            eq("check users --onto main --restore --json", argv(log));
+            eq(1, ((List<Object>) thrown(LandException.Refused.class, () -> land.check("broken")).answer.get("failing")).size());
+            land.build("web", null);
+            eq("build web --json", argv(log));
+            eq(true, land.cancel("j1").get("cancelled"));
+            eq("cancel j1 --json", argv(log));
+        });
+        test("shell puts --json before the command, and its exit is an answer", (land, log) -> {
+            eq(Map.of("exit", 1L, "output", "no\n"), land.shell().run("12", "false"));
+            eq("shell 12 --json -- false", argv(log));
+            land.shell().end("12");
+            eq("shell 12 --end --json", argv(log));
+        });
+        test("runners", (land, log) -> {
+            land.runners().add("box", "gpu");
+            eq("runner add box --label gpu --json", argv(log));
+            land.runners().rm("box");
+            eq("runner rm box --json", argv(log));
         });
         test("status, repos, github and verify", (land, log) -> {
-            eq("glider", land.status().get("plan"));
-            eq(159L, land.status().get("computeMinutes"));
+            eq("me", land.status().get("owner"));
+            eq(159L, ((Map<String, Object>) land.status().get("usage")).get("computeMinutes"));
             land.repos().rm("me/shop");
             eq("repo rm me/shop --yes --json", argv(log));
-            eq(true, land.github(true).get("on"));
+            eq(true, land.github(true).get("check"));
             eq("github on --json", argv(log));
             Land.VerifyOptions v = new Land.VerifyOptions();
             v.protectedBranch = "main";
@@ -85,15 +105,8 @@ public final class LandTest {
             land.secrets().set("STRIPE_KEY", "sk_test_1");
             eq("secret set STRIPE_KEY --json", argv(log));
             eq("sk_test_1", Files.readString(Path.of(log + ".stdin")));
-        });
-        test("add and logs switches", (land, log) -> {
-            Land.AddOptions o = new Land.AddOptions();
-            o.dryRun = true;
-            o.plane = "pl1";
-            thrown(LandException.StillRunning.class, () -> land.add(o));
-            eq("add --dry-run --plane pl1 --json", argv(log));
-            thrown(LandException.Usage.class, () -> land.logs("users", "ls"));
-            eq("logs users --run ls --json", argv(log));
+            land.secrets().setFrom("AWS_TOKEN", "oidc:sts.amazonaws.com");
+            eq("secret set AWS_TOKEN --from oidc:sts.amazonaws.com --json", argv(log));
         });
         test("the JSON reader handles escapes, nesting and numbers", (land, log) -> {
             Map<String, Object> m = (Map<String, Object>) Json.parse(
@@ -102,7 +115,7 @@ public final class LandTest {
             eq(List.of(1L, -2.5, 1000.0, true), ((List<Object>) m.get("b")).subList(0, 4));
             eq(null, ((List<Object>) m.get("b")).get(4));
         });
-        System.out.println(failed == 0 ? "9 passed" : failed + " failed");
+        System.out.println(failed == 0 ? "10 passed" : failed + " failed");
         System.exit(failed == 0 ? 0 : 1);
     }
 }

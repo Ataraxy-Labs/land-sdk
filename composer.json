@@ -3,7 +3,7 @@
   "description": "Typed wrappers over the land CLI's --json output",
   "type": "library",
   "license": "MIT",
-  "homepage": "https://docs.useland.dev/agents#sdks",
+  "homepage": "https://useland.dev/docs/agents#sdks",
   "require": { "php": ">=8.1", "ext-json": "*" },
   "autoload": { "files": ["php/src/Land.php"] }
 }

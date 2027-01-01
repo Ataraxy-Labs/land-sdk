@@ -44,15 +44,6 @@ public final class Land {
         return this;
     }
 
-    /**
-     * {@code land add}'s switches. land sizes a check and bounds its time itself; a .land/tests line's
-     * {@code ;; cpu=N} sizes that line.
-     */
-    public static final class AddOptions {
-        public boolean dryRun;
-        public String plane;
-    }
-
     /** {@code land verify}'s optional checks. A null leaves that check out. */
     public static final class VerifyOptions {
         public String policy;
@@ -65,8 +56,10 @@ public final class Land {
     public Map<String, Object> run(List<String> args, String stdin) {
         List<String> argv = new ArrayList<>();
         argv.add(bin);
-        argv.addAll(args);
+        int at = args.contains("--") ? args.indexOf("--") : args.size(); // the words after -- belong to the command it names
+        argv.addAll(args.subList(0, at));
         argv.add("--json");
+        argv.addAll(args.subList(at, args.size()));
         int code;
         String out;
         String err;
@@ -103,7 +96,9 @@ public final class Land {
             String tail = err.length() > 500 ? err.substring(err.length() - 500) : err;
             answer = new LinkedHashMap<>(Map.of("error", "land printed no JSON (exit " + code + "): " + tail));
         }
-        if (code != 0) throw LandException.of(code, answer);
+        // a command run in a held job exits with its own code, which is an answer and not an error of land's
+        boolean ran = !args.isEmpty() && args.get(0).equals("shell") && answer.containsKey("exit");
+        if (code != 0 && !ran) throw LandException.of(code, answer);
         return answer;
     }
 
@@ -112,37 +107,56 @@ public final class Land {
         return run(args, "");
     }
 
-    /** Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws LandException.Refused. */
+    /**
+     * Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws LandException.Refused.
+     * The answer's {@code local.push} is the command that moves the target.
+     */
     public Map<String, Object> merge(List<String> branches, String onto) {
-        return merge(branches, onto, false);
-    }
-
-    /** With resultTree it passes {@code --result tree}. */
-    public Map<String, Object> merge(List<String> branches, String onto, boolean resultTree) {
-        return merge(branches, onto, resultTree, false);
-    }
-
-    /** fresh runs every test command, carrying none (a nightly run that catches flaky tests). */
-    public Map<String, Object> merge(List<String> branches, String onto, boolean resultTree, boolean fresh) {
         List<String> a = new ArrayList<>(List.of("merge"));
         a.addAll(branches);
         a.addAll(List.of("--onto", onto));
-        if (resultTree) a.addAll(List.of("--result", "tree"));
-        if (fresh) a.add("--fresh");
         return run(a);
     }
 
-    /** Connect this repository with the defaults. */
+    /**
+     * Test the working tree on land, uncommitted edits included: every test when nothing is named, or only the named
+     * units. Moves no branch. A failing test throws LandException.Refused.
+     */
+    public Map<String, Object> check(String... units) {
+        return check(List.of(units), null, false);
+    }
+
+    /**
+     * With onto (may be null) it checks against that branch; with restore it also writes the output of each passing
+     * {@code keep} line into the working tree.
+     */
+    public Map<String, Object> check(List<String> units, String onto, boolean restore) {
+        List<String> a = new ArrayList<>(List.of("check"));
+        a.addAll(units);
+        if (onto != null) a.addAll(List.of("--onto", onto));
+        if (restore) a.add("--restore");
+        return run(a);
+    }
+
+    /**
+     * Build on land's Linux and copy the result into this checkout: a {@code keep} line of .land/tests by name, or a
+     * Rust binary with bin. Either may be null.
+     */
+    public Map<String, Object> build(String unit, String bin) {
+        List<String> a = new ArrayList<>(List.of("build"));
+        if (unit != null) a.add(unit);
+        if (bin != null) a.addAll(List.of("--bin", bin));
+        return run(a);
+    }
+
+    /** Stop a check, merge or add that is still running (job in a LandException.StillRunning's answer). */
+    public Map<String, Object> cancel(String job) {
+        return run(List.of("cancel", job));
+    }
+
+    /** Connect this repository, once. */
     public Map<String, Object> add() {
-        return add(new AddOptions());
-    }
-
-    /** Connect this repository (or preview with dryRun). */
-    public Map<String, Object> add(AddOptions o) {
-        List<String> a = new ArrayList<>(List.of("add"));
-        if (o.dryRun) a.add("--dry-run");
-        if (o.plane != null) a.addAll(List.of("--plane", o.plane));
-        return run(a);
+        return run(List.of("add"));
     }
 
     /** Who this machine is signed in as, this month's usage, recent merges and a dashboard link. */
@@ -157,6 +171,11 @@ public final class Land {
         if (o != null && o.protectedBranch != null) a.addAll(List.of("--protected", o.protectedBranch));
         if (o != null && o.repo != null) a.addAll(List.of("--repo", o.repo));
         return run(a);
+    }
+
+    /** The policy hash verify can pin, from the .land files committed at ref. Offline, no keys needed. */
+    public Map<String, Object> printPolicy(String ref) {
+        return run(List.of("verify", ref, "--print-policy"));
     }
 
     /** Whether land checks this repository's GitHub pull requests itself; true/false turns it on or off (owner only). */
@@ -200,35 +219,71 @@ public final class Land {
         }
     }
 
-    /** The account's self-hosted data planes. Making one needs the owner's browser: {@code land plane create}. */
-    public Planes planes() {
-        return new Planes();
+    /** Your own machines that run this repository's tests. */
+    public Runners runners() {
+        return new Runners();
     }
 
-    public final class Planes {
+    public final class Runners {
         public Map<String, Object> list() {
-            return run(List.of("plane", "list"));
+            return run(List.of("runner", "list"));
         }
 
-        /** Remove a plane (and unregister its repositories), or with repo (id null) unregister one repository. */
-        public Map<String, Object> rm(String id, String repo) {
-            return repo != null ? run(List.of("plane", "rm", "--repo", repo)) : run(List.of("plane", "rm", id));
+        /**
+         * Connect the machine ssh calls host, or this one when host is null. With a label (may be null) it takes only
+         * the lines of .land/tests that say {@code ;; on=LABEL}.
+         */
+        public Map<String, Object> add(String host, String label) {
+            List<String> a = new ArrayList<>(List.of("runner", "add"));
+            if (host != null) a.add(host);
+            if (label != null) a.addAll(List.of("--label", label));
+            return run(a);
+        }
+
+        /** The command to paste on a machine instead. It holds the machine's token, so treat it as a secret. */
+        public Map<String, Object> command(String label) {
+            List<String> a = new ArrayList<>(List.of("runner", "add", "--print"));
+            if (label != null) a.addAll(List.of("--label", label));
+            return run(a);
+        }
+
+        /** By name or id: it gets no more work. */
+        public Map<String, Object> rm(String name) {
+            return run(List.of("runner", "rm", name));
+        }
+    }
+
+    /** Failed {@code runs-on: land} jobs that are still held, so you can look inside. Off until an admin turns it on. */
+    public Shell shell() {
+        return new Shell();
+    }
+
+    public final class Shell {
+        public Map<String, Object> list() {
+            return Land.this.run(List.of("shell"));
+        }
+
+        public Map<String, Object> enable(boolean on) {
+            return Land.this.run(List.of("shell", on ? "on" : "off"));
+        }
+
+        /** Run one shell line in a held job. exit and output are in the answer; a non-zero exit does not throw. */
+        public Map<String, Object> run(String job, String command) {
+            return Land.this.run(List.of("shell", job, "--", command));
+        }
+
+        /** Let the machine go now. */
+        public Map<String, Object> end(String job) {
+            return Land.this.run(List.of("shell", job, "--end"));
         }
     }
 
     /**
-     * The output of the tests the last merge refused (all when name is null, or the named one). With run, a command
-     * in that test's view on land's runner, with your local changes (this replaces the old local()).
+     * The whole output of each test that failed in the last check, merge or add on this machine, or of the named one
+     * (name may be null). To run one again with your local changes, use check with its name.
      */
-    public Map<String, Object> logs(String name, String run) {
-        List<String> a = new ArrayList<>(List.of("logs"));
-        if (name != null) a.add(name);
-        if (run != null) a.addAll(List.of("--run", run));
-        return run(a);
-    }
-
     public Map<String, Object> logs(String name) {
-        return logs(name, null);
+        return run(name == null ? List.of("logs") : List.of("logs", name));
     }
 
     /** This repository's secrets. A value goes on stdin, never in an argument. */
@@ -240,6 +295,11 @@ public final class Land {
         /** Store one secret. */
         public Map<String, Object> set(String name, String value) {
             return run(List.of("secret", "set", name), value);
+        }
+
+        /** No stored value: a fresh token for every job, such as {@code oidc:sts.amazonaws.com}. */
+        public Map<String, Object> setFrom(String name, String source) {
+            return run(List.of("secret", "set", name, "--from", source));
         }
 
         /** Store every NAME=value line of a .env text. */

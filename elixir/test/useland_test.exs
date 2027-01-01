@@ -11,7 +11,7 @@ defmodule UselandTest do
   defp argv(log), do: log |> File.read!() |> String.trim()
 
   test "merge returns the answer and passes --json", %{land: land, log: log} do
-    assert {:ok, %{"landed" => ["sub/ok"]}} = Useland.merge(land, ["sub/ok"], "main")
+    assert {:ok, %{"landed" => ["sub/ok"], "local" => %{"push" => "git push --atomic origin abc:" <> _}}} = Useland.merge(land, ["sub/ok"], "main")
     assert argv(log) == "merge sub/ok --onto main --json"
   end
 
@@ -22,24 +22,43 @@ defmodule UselandTest do
 
   test "exit 2 carries fix and docs", %{land: land} do
     assert {:error, %Useland.Error{kind: :usage} = e} = Useland.logs(land, "users")
-    assert e.fix == "land merge <branch>... --onto main"
-    assert e.docs == "https://docs.useland.dev/errors#exit-2"
+    assert e.fix == "land check"
+    assert e.docs == "https://useland.dev/docs/errors#exit-2"
   end
 
   test "exit 3 is still running", %{land: land} do
     assert {:error, %Useland.Error{kind: :still_running, fix: "land add"}} = Useland.add(land)
   end
 
-  test "merge fresh", %{land: land, log: log} do
-    assert {:ok, _} = Useland.merge(land, ["sub/ok"], "main", fresh: true)
-    assert argv(log) == "merge sub/ok --onto main --fresh --json"
+  test "check, build and cancel", %{land: land, log: log} do
+    assert {:ok, %{"ok" => true}} = Useland.check(land, ["users"], onto: "main", restore: true)
+    assert argv(log) == "check users --onto main --restore --json"
+    assert {:error, %{kind: :refused, answer: %{"failing" => [%{"test" => "broken"}]}}} = Useland.check(land, ["broken"])
+    assert {:ok, _} = Useland.build(land, unit: "web")
+    assert argv(log) == "build web --json"
+    assert {:ok, %{"cancelled" => true}} = Useland.cancel(land, "j1")
+    assert argv(log) == "cancel j1 --json"
+  end
+
+  test "shell puts --json before the command, and its exit is an answer", %{land: land, log: log} do
+    assert {:ok, %{"exit" => 1, "output" => "no\n"}} = Useland.Shell.run(land, 12, "false")
+    assert argv(log) == "shell 12 --json -- false"
+    assert {:ok, _} = Useland.Shell.stop(land, 12)
+    assert argv(log) == "shell 12 --end --json"
+  end
+
+  test "runners", %{land: land, log: log} do
+    assert {:ok, _} = Useland.Runners.add(land, "box", label: "gpu")
+    assert argv(log) == "runner add box --label gpu --json"
+    assert {:ok, _} = Useland.Runners.rm(land, "box")
+    assert argv(log) == "runner rm box --json"
   end
 
   test "status, repos, github and verify", %{land: land, log: log} do
-    assert {:ok, %{"plan" => "glider"}} = Useland.status(land)
+    assert {:ok, %{"owner" => "me"}} = Useland.status(land)
     assert {:ok, _} = Useland.Repos.rm(land, "me/shop")
     assert argv(log) == "repo rm me/shop --yes --json"
-    assert {:ok, %{"on" => true}} = Useland.github(land, on: true)
+    assert {:ok, %{"check" => true}} = Useland.github(land, on: true)
     assert argv(log) == "github on --json"
     assert {:ok, %{"ok" => true}} = Useland.verify(land, "HEAD", "keys.json", protected: "main")
     assert argv(log) == "verify HEAD --pubkey keys.json --protected main --json"
@@ -49,12 +68,7 @@ defmodule UselandTest do
     assert {:ok, _} = Useland.Secrets.set(land, "STRIPE_KEY", "sk_test_1")
     assert argv(log) == "secret set STRIPE_KEY --json"
     assert File.read!(log <> ".stdin") == "sk_test_1"
-  end
-
-  test "add and logs switches", %{land: land, log: log} do
-    assert {:error, _} = Useland.add(land, dry_run: true, plane: "pl1")
-    assert argv(log) == "add --dry-run --plane pl1 --json"
-    assert {:error, _} = Useland.logs(land, "users", run: "ls")
-    assert argv(log) == "logs users --run ls --json"
+    assert {:ok, _} = Useland.Secrets.set_from(land, "AWS_TOKEN", "oidc:sts.amazonaws.com")
+    assert argv(log) == "secret set AWS_TOKEN --from oidc:sts.amazonaws.com --json"
   end
 end

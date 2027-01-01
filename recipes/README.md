@@ -1,23 +1,15 @@
 # Recipes
 
-A `.land/setup.sh` and a `.land/tests` to start from, one file per recipe. `land add --dry-run --json` offers the ones
-that fit a repository as `suggest` when the repository has no `.land/tests` and no CI workflow. A recipe is only a
-suggestion: the owner edits it, commits it, and the committed files are what land checks. The list with every recipe
-is at https://docs.useland.dev/recipes.
-
-## Where it lives, and its versions
-
-The catalog is public, MIT licensed, at https://github.com/Ataraxy-Labs/land-sdk/tree/main/recipes. Each release of
-the land client carries the catalog as it stood then, tagged `recipes/v<release>` there, and every suggestion says
-which one it came from (`version`, and `source`, the recipe's file at that tag). To get an older catalog, install that
-release (`curl -fsSL https://useland.dev/install | LAND_VERSION=0.4.1 sh`). A recipe you committed is yours: a later
-catalog never changes it.
+A `.land/setup.sh` and a `.land/tests` to start from, one file per recipe. When a repository has no `.land/tests` and
+no CI workflow, land uses the recipe that fits it. To change one, copy both files into your repository, try them with
+`land check` and commit them. The committed files are what land checks from then on, and a later catalog never changes
+them. The list with every recipe is at https://useland.dev/docs/recipes.
 
 ## Adding a recipe
 
 Open a pull request at https://github.com/Ataraxy-Labs/land-sdk that adds one file, `recipes/<name>.md`. Before
 sending it, run the recipe on a real repository with `land add` until it is accepted, and say which repository in the
-pull request. Once merged, the next client release offers it.
+pull request. Once it is in land, it is used for every repository it fits.
 
 ## The file
 
@@ -43,4 +35,4 @@ name.
 
 Rules a recipe follows, because the check does: setup.sh runs as root with the network on and installs everything
 system-wide (`/usr/local`, `/opt`); the tests run offline, as an unprivileged user, with a fresh HOME. Pin the versions
-you install. The format of `.land/tests` is at https://docs.useland.dev/tests-file.
+you install. The format of `.land/tests` is at https://useland.dev/docs/tests-file.

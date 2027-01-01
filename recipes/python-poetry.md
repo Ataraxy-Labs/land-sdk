@@ -21,12 +21,12 @@ VIRTUAL_ENV=/opt/venv /opt/poetry/bin/poetry install --no-root
 
 ```
 # name  folder  files  command
-tests   .       **/{test_*.py,*_test.py}  /opt/venv/bin/python -m pytest -q {file}
+tests   .       **/{test_*.py,*_test.py}  PYTHONPATH="$PWD/src:$PWD" /opt/venv/bin/python -m pytest -q --ignore-glob="*" {file}
 ```
 
 ## tests pytest
 
 ```
 # name  folder  files  command
-tests   .       -  /opt/venv/bin/python -m pytest -q
+tests   .       -  PYTHONPATH="$PWD/src:$PWD" /opt/venv/bin/python -m pytest -q
 ```

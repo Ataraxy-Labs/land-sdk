@@ -19,18 +19,5 @@ bundle install --jobs 4
 ```
 # name  folder  files  command
 spec    .       spec/**/*_spec.rb  bundle exec rspec {file}
-```
-
-## tests
-
-```
-# name  folder  files  command
 test    .       test/**/{*_test.rb,test_*.rb}  bundle exec ruby -w -Itest {file}
-```
-
-## tests
-
-```
-# name  folder  files  command
-spec    .       -  bundle exec rspec
 ```

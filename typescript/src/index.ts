@@ -12,83 +12,78 @@ export interface LandOptions {
   env?: Record<string, string>
 }
 
-/** One test row, as a merge answer's `tests.ran_units` lists it (and `merge --local` too). */
-export interface RanUnit {
-  name: string
-  state: "ran" | "failed" | "rerun" | "not_run" | string
-  seconds?: number
-  why?: string
-  exit?: number
-  output?: string
-  [k: string]: unknown
-}
-
+/** How many tests there are, how many ran, and how many were carried because nothing they read changed. */
 export interface Tests {
   total?: number
   ran?: number
   carried?: number
-  failed?: number
-  ran_units?: RanUnit[]
   [k: string]: unknown
 }
 
-/** One file a landing changes on the target. A binary file has no line counts. */
-export interface Change {
-  path: string
-  status: 'added' | 'deleted' | 'modified' | 'renamed'
-  /** the old path of a rename */
-  from?: string
-  added?: number
-  removed?: number
-  binary?: boolean
-}
-
-/** What a landing changes on the target: git's own counts of the target against the result. */
-export interface Changes {
-  files: number
-  added: number
-  removed: number
-  /** at most 500 files; `more` says how many are left out */
-  entries: Change[]
-  more?: number
+/** One test that failed. `why` is set when it is not your change: `already_failing` or `flaky`. */
+export interface Failing {
+  test?: string
+  output?: string
+  why?: string
+  [k: string]: unknown
 }
 
 export interface MergeAnswer {
-  /** what the landing changes on the target; absent when nothing landed */
-  changes?: Changes
   landed: string[]
-  refused: Array<{ branch?: string; [k: string]: unknown }>
-  /** the commit to push */
+  /** the branches that are not in the result: who, why, and for a test failure the failing tests */
+  refused: Array<{ who?: string; why?: string; failing?: Failing[]; [k: string]: unknown }>
+  /** the merge commit land built in your repository */
   result?: string
-  /** the exact push command */
-  push?: string
+  /** `push` is the exact command that moves the target to the result; absent when nothing landed */
+  local?: { commit?: string; push?: string; tree?: string; ref?: string; [k: string]: unknown }
   tests?: Tests
+  [k: string]: unknown
+}
+
+/** `land check` and `land build`. `restored` is there when files came back into the working tree. */
+export interface CheckAnswer {
+  ok?: boolean
+  state?: string
+  tests?: Tests
+  failing?: Failing[]
+  units?: Array<Record<string, unknown>>
+  restored?: unknown
   [k: string]: unknown
 }
 
 /** `land status`: who this machine is signed in as, this month's usage, recent merges and a dashboard link. */
 export interface StatusAnswer {
-  account?: string
-  plan?: string | null
-  computeMinutes?: number
-  includedMinutes?: number
+  signed_in?: boolean
+  owner?: string
+  agent?: string
+  /** this month: landed, refused, computeMinutes, freeMinutes, estimatedChargeUsd and more */
+  usage?: Record<string, unknown> | null
+  recent?: Array<Record<string, unknown>> | null
   dashboard?: string
   [k: string]: unknown
 }
 
 export interface AddAnswer {
   added?: boolean
-  dry_run?: boolean
   repo?: string
-  /** recipes to start from, when the tree has no .land/tests and no workflow */
-  suggest?: Array<{ recipe: string; because: string[]; setup: string; tests: string; units: number | string; docs: string }>
+  branch?: string
+  tree?: string
+  failing?: Failing[]
   [k: string]: unknown
 }
 
 export interface LogsAnswer {
-  failing?: Array<{ branch?: string; test: string; output: string }>
-  probe?: { tree?: string; unit?: string; exit?: number; output?: string; [k: string]: unknown }
+  /** the command the answer is from, such as "land merge" */
+  of?: string
+  /** `probe` is the command that runs the test again */
+  failing?: Array<{ branch?: string; test: string; output: string; why?: string; probe?: string; [k: string]: unknown }>
   [k: string]: unknown
+}
+
+/** A command run in a held job: its own exit code, and what it printed. */
+export interface ShellAnswer {
+  exit: number
+  output: string
 }
 
 /** A non-zero exit of the CLI. `answer` is the whole JSON object it printed. */
@@ -106,7 +101,7 @@ export class LandError extends Error {
     this.answer = answer
   }
 }
-/** exit 1: some branch was refused, a local test failed, or an add was refused. `answer` still holds what landed. */
+/** exit 1: a branch was refused, a check failed, or an add was refused. `answer` still holds what landed. */
 export class RefusedError extends LandError {}
 /** exit 2: a usage or local error; `fix` is the command that fixes it */
 export class UsageError extends LandError {}
@@ -124,6 +119,12 @@ export function errorFor(code: number, answer: Record<string, unknown>): LandErr
   return new Cls(str("error") ?? `land exited ${code}`, code, str("fix") ?? str("again"), str("docs"), answer)
 }
 
+/** `--json` goes before a `--`, whose words belong to the command it names. */
+function withJson(args: string[]): string[] {
+  const at = args.indexOf("--")
+  return at < 0 ? [...args, "--json"] : [...args.slice(0, at), "--json", ...args.slice(at)]
+}
+
 export class Land {
   private readonly opts: LandOptions
   constructor(opts: LandOptions = {}) {
@@ -132,7 +133,7 @@ export class Land {
 
   /** Run `land <args> --json` and return its JSON; a non-zero exit throws the typed error. */
   async run<T = Record<string, unknown>>(args: string[], stdin?: string): Promise<T> {
-    const child = spawn(this.opts.bin ?? "land", [...args, "--json"], {
+    const child = spawn(this.opts.bin ?? "land", withJson(args), {
       cwd: this.opts.cwd,
       env: { ...process.env, ...this.opts.env },
       stdio: ["pipe", "pipe", "pipe"],
@@ -152,24 +153,37 @@ export class Land {
     } catch {
       answer = { error: `land printed no JSON (exit ${code}): ${err.trim().slice(-500)}` }
     }
-    if (code !== 0) throw errorFor(code, answer)
+    // a command run in a held job exits with its own code, which is an answer and not an error of land's
+    if (code !== 0 && !(args[0] === "shell" && typeof answer.exit === "number")) throw errorFor(code, answer)
     return answer as T
   }
 
   /** Merge branches onto a target on land and prove the result. Exit 1 (some refused) throws RefusedError.
-   *  `fresh` runs every test command, carrying none (a nightly run that catches flaky tests). */
-  merge(branches: string[], onto: string, opts: { resultTree?: boolean; fresh?: boolean } = {}): Promise<MergeAnswer> {
-    return this.run<MergeAnswer>([
-      "merge", ...branches, "--onto", onto,
-      ...(opts.resultTree ? ["--result", "tree"] : []),
-      ...(opts.fresh ? ["--fresh"] : []),
-    ])
+   *  Run `answer.local.push` to move the target. */
+  merge(branches: string[], onto: string): Promise<MergeAnswer> {
+    return this.run<MergeAnswer>(["merge", ...branches, "--onto", onto])
   }
 
-  /** Connect this repository (or preview with dryRun). land sizes a check and bounds its time itself; a
-   *  `.land/tests` line's `;; cpu=N` sizes that line. */
-  add(opts: { dryRun?: boolean; plane?: string } = {}): Promise<AddAnswer> {
-    return this.run<AddAnswer>(["add", ...(opts.dryRun ? ["--dry-run"] : []), ...(opts.plane ? ["--plane", opts.plane] : [])])
+  /** Test the working tree on land, uncommitted edits included: every test, or only the named ones. Moves no branch.
+   *  A failing test throws RefusedError. `restore` also writes the output of each passing `keep` line here. */
+  check(units: string[] = [], opts: { onto?: string; restore?: boolean } = {}): Promise<CheckAnswer> {
+    return this.run<CheckAnswer>(["check", ...units, ...(opts.onto ? ["--onto", opts.onto] : []), ...(opts.restore ? ["--restore"] : [])])
+  }
+
+  /** Build on land's Linux and copy the result into this checkout: a `keep` line of .land/tests by name, or a Rust
+   *  binary with `bin`. */
+  build(opts: { unit?: string; bin?: string } = {}): Promise<CheckAnswer> {
+    return this.run<CheckAnswer>(["build", ...(opts.unit ? [opts.unit] : []), ...(opts.bin ? ["--bin", opts.bin] : [])])
+  }
+
+  /** Stop a check, merge or add that is still running (`job` of a StillRunningError's answer). */
+  cancel(job: string): Promise<Record<string, unknown>> {
+    return this.run(["cancel", job])
+  }
+
+  /** Connect this repository, once. */
+  add(): Promise<AddAnswer> {
+    return this.run<AddAnswer>(["add"])
   }
 
   /** Who this machine is signed in as, this month's usage, recent merges and a dashboard link. */
@@ -177,10 +191,10 @@ export class Land {
     return this.run<StatusAnswer>(["status"])
   }
 
-  /** The output of the tests the last merge refused; with `run`, a command in that test's view on land's runner, with
-   *  your local changes (this replaces the old `local()`: land runs tests only in its own view). */
-  logs(name?: string, run?: string): Promise<LogsAnswer> {
-    return this.run<LogsAnswer>(["logs", ...(name ? [name] : []), ...(run !== undefined ? ["--run", run] : [])])
+  /** The whole output of each test that failed in the last check, merge or add on this machine, or of the named one.
+   *  To run one again with your local changes, use `check([name])`. */
+  logs(name?: string): Promise<LogsAnswer> {
+    return this.run<LogsAnswer>(["logs", ...(name ? [name] : [])])
   }
 
   /** Check a commit's or tree's attestation offline against land's public keys (`pubkey`, a keys file). */
@@ -190,6 +204,11 @@ export class Land {
     if (opts.protected) a.push("--protected", opts.protected)
     if (opts.repo) a.push("--repo", opts.repo)
     return this.run(a)
+  }
+
+  /** The policy hash `verify` can pin, from the .land files committed at `ref`. Offline, no keys needed. */
+  printPolicy(ref: string): Promise<Record<string, unknown>> {
+    return this.run(["verify", ref, "--print-policy"])
   }
 
   /** Whether land checks this repository's GitHub pull requests itself; `true`/`false` turns it on or off (owner only). */
@@ -218,15 +237,34 @@ export class Land {
     rm: (name: string) => this.run(["repo", "rm", name, "--yes"]),
   }
 
-  /** The account's self-hosted data planes. Making one needs the owner's browser: run `land plane create`. */
-  readonly planes = {
-    list: () => this.run(["plane", "list"]),
-    rm: (opts: { id?: string; repo?: string }) => this.run(["plane", "rm", ...(opts.repo ? ["--repo", opts.repo] : [opts.id ?? ""])]),
+  /** Your own machines that run this repository's tests. */
+  readonly runners = {
+    list: () => this.run<{ repo: string; runners: Array<Record<string, unknown>> }>(["runner", "list"]),
+    /** connect this machine, or the one ssh calls `host`; with a label it takes only the lines that say `;; on=LABEL` */
+    add: (opts: { host?: string; label?: string } = {}) =>
+      this.run(["runner", "add", ...(opts.host ? [opts.host] : []), ...(opts.label ? ["--label", opts.label] : [])]),
+    /** the command to paste on a machine instead. It holds the machine's token, so treat it as a secret */
+    command: (opts: { label?: string } = {}) =>
+      this.run<{ repo: string; id: string; command: string }>(["runner", "add", "--print", ...(opts.label ? ["--label", opts.label] : [])]),
+    /** by name or id: it gets no more work */
+    rm: (name: string) => this.run(["runner", "rm", name]),
+  }
+
+  /** Failed `runs-on: land` jobs that are still held, so you can look inside. Off until an admin turns it on. */
+  readonly shell = {
+    list: () => this.run<{ on: boolean; held: Array<{ job: number; name: string; left: number }>; repo: string }>(["shell"]),
+    enable: (on: boolean) => this.run(["shell", on ? "on" : "off"]),
+    /** run one shell line in a held job. Its exit code is in the answer, and a non-zero one does not throw */
+    run: (job: number | string, command: string) => this.run<ShellAnswer>(["shell", String(job), "--", command]),
+    /** let the machine go now */
+    end: (job: number | string) => this.run(["shell", String(job), "--end"]),
   }
 
   /** This repository's secrets. A value goes on stdin, never in an argument. */
   readonly secrets = {
     set: (name: string, value: string) => this.run<{ set: string; repo: string }>(["secret", "set", name], value),
+    /** no stored value: a fresh token for every job, such as `oidc:sts.amazonaws.com` */
+    setFrom: (name: string, source: string) => this.run<{ set: string; from: string; repo: string }>(["secret", "set", name, "--from", source]),
     /** every NAME=value line of a .env text */
     setMany: (dotenv: string) => this.run<{ set: string[]; repo: string }>(["secret", "set"], dotenv),
     list: () => this.run<{ secrets: string[]; repo: string }>(["secret", "list"]),
